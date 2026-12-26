@@ -1,4 +1,4 @@
-name: Build Mg Game Emu 0.1.0
+name: Build Mg Games 0.1.0
 
 on:
   push:
@@ -23,8 +23,20 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK & Licenses
+        run: |
+          set -e
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          fi
 
       - name: Download Libretro Cores (N64 & Sega Mega Drive)
         run: |
@@ -78,16 +90,17 @@ jobs:
         run: |
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           "$BUILD_TOOLS/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
-          cp app/build/outputs/apk/release/app-release.apk /tmp/Mg-Game-Emu-0.1.0.apk
+          mkdir -p /tmp/release-out
+          cp app/build/outputs/apk/release/app-release.apk "/tmp/release-out/Mg Games 0.1.0.apk"
 
       - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Mg-Game-Emu-0.1.0
-          path: /tmp/Mg-Game-Emu-0.1.0.apk
+          name: Mg Games 0.1.0
+          path: /tmp/release-out/Mg Games 0.1.0.apk
 
       - name: Publish GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: /tmp/Mg-Game-Emu-0.1.0.apk
+          files: /tmp/release-out/Mg Games 0.1.0.apk
