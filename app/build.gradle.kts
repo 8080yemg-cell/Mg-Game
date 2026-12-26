@@ -48,5 +48,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.leanback:leanback:1.0.0")
-    implementation("com.github.Swordfish90:LibretroDroid:0.11.0")
+    implementation(project(":libretrodroid"))
 }
