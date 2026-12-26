@@ -9,7 +9,7 @@
 
     <application
         android:banner="@mipmap/ic_banner"
-        android:label="Mg Game Emu"
+        android:label="Mg Games"
         android:theme="@style/Theme.Leanback">
 
         <activity
