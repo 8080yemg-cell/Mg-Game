@@ -269,28 +269,8 @@ jobs:
           fi
           chmod +x gradlew
 
-      - name: Decode Release Keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          set -e
-          CLEAN_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]')
-          printf '%s' "$CLEAN_B64" | base64 --decode > /tmp/release-keystore.jks
-          ls -lh /tmp/release-keystore.jks
-          keytool -list -keystore /tmp/release-keystore.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" | head -n 15
-
-      - name: Build Signed Release APK
-        env:
-          ANDROID_KEYSTORE_PATH: /tmp/release-keystore.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Build Release APK (Debug Signed)
         run: ./gradlew assembleRelease --no-daemon
-
-      - name: Remove Temporary Keystore
-        if: always()
-        run: rm -f /tmp/release-keystore.jks
 
       - name: Verify APK Signature & Rename
         run: |
@@ -300,7 +280,7 @@ jobs:
           mkdir -p /tmp/release-out
           cp app/build/outputs/apk/release/app-release.apk "/tmp/release-out/Mg Games 0.1.0.apk"
 
-      - name: Upload Signed Release APK Artifact
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Mg Games 0.1.0
