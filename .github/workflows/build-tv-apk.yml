@@ -156,6 +156,16 @@ jobs:
           )
 
           (mod_dir / "build.gradle").write_text(gradle_text, encoding="utf-8")
+          force_block = (
+              "\nconfigurations.all {\n"
+              "    resolutionStrategy {\n"
+              "        force 'androidx.graphics:graphics-core:1.0.0',\n"
+              "              'org.jetbrains.kotlin:kotlin-stdlib:1.9.24',\n"
+              "              'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.24',\n"
+              "              'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.24'\n"
+              "    }\n"
+              "}\n"
+          )
           print(f"Wrote libretrodroid/build.gradle with {len(deps_lines)} deps (has_cmake={has_cmake})")
           EOF
 
