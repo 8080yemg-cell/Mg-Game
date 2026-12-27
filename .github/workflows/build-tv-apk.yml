@@ -74,16 +74,16 @@ jobs:
           mkdir -p app/src/main/res/drawable
           if [ ! -f "app/src/main/res/drawable/ic_banner.xml" ]; then
             cat <<'EOF' > app/src/main/res/drawable/ic_banner.xml
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="320dp"
-    android:height="180dp"
-    android:viewportWidth="320"
-    android:viewportHeight="180">
-    <path
-        android:fillColor="#121826"
-        android:pathData="M0,0h320v180h-320z" />
-</vector>
-EOF
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="320dp"
+              android:height="180dp"
+              android:viewportWidth="320"
+              android:viewportHeight="180">
+              <path
+                  android:fillColor="#121826"
+                  android:pathData="M0,0h320v180h-320z" />
+          </vector>
+          EOF
           fi
           sed -i 's|@mipmap/ic_banner|@drawable/ic_banner|g' app/src/main/AndroidManifest.xml
 
@@ -100,7 +100,7 @@ EOF
               p = mod_dir / name
               if p.exists():
                   raw = p.read_text(encoding="utf-8", errors="ignore")
-                  for m in re.findall(r'''(?:implementation|api)\s*\(?\s*['"]([^'"]+)['"]\s*\)?''', raw):
+                  for m in re.findall(r"""(?:implementation|api)\s*\(?\s*['"]([^'"]+)['"]\s*\)?""", raw):
                       if any(k in m for k in ("androidx.graphics", "opengl", "coroutines", "annotation", "lifecycle", "appcompat")):
                           orig_deps.append(m)
                   p.unlink()
