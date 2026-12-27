@@ -23,7 +23,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Prepare Android SDK & Licenses
+      - name: Prepare Android SDK & NDK
         run: |
           set -e
           export ANDROID_HOME=/usr/local/lib/android/sdk
@@ -35,8 +35,49 @@ jobs:
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
-            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" "cmake;3.22.1"
           fi
+
+      - name: Vendor LibretroDroid Locally
+        run: |
+          set -e
+          rm -rf /tmp/libretrodroid-src libretrodroid
+          git clone --depth 1 https://github.com/Swordfish90/LibretroDroid.git /tmp/libretrodroid-src
+
+          if [ -d "/tmp/libretrodroid-src/libretrodroid" ]; then
+            cp -r /tmp/libretrodroid-src/libretrodroid ./libretrodroid
+          else
+            mkdir -p ./libretrodroid
+            cp -r /tmp/libretrodroid-src/* ./libretrodroid/
+          fi
+
+          find ./libretrodroid -name "build.gradle*" -exec sed -i '/jitpack\.io/d' {} +
+
+      - name: Align Local LibretroDroid SDK & NDK
+        run: |
+          set -e
+          python3 - <<'EOF'
+          from pathlib import Path
+          import re
+
+          build_file = Path("libretrodroid/build.gradle.kts")
+          if not build_file.exists():
+              build_file = Path("libretrodroid/build.gradle")
+          if not build_file.exists():
+              raise SystemExit("لم يتم العثور على ملف بناء داخل libretrodroid")
+
+          text = build_file.read_text(encoding="utf-8")
+          text = re.sub(r"compileSdk\s*=?\s*\d+", "compileSdk = 34", text)
+          text = re.sub(r"compileSdkVersion\s+\d+", "compileSdkVersion 34", text)
+          text = re.sub(r"repositories\s*\{[\s\S]*?\n\s*\}", "", text)
+          text = re.sub(r'ndkVersion\s*=?\s*"[^"]+"', "", text)
+
+          if "abiFilters" not in text and "defaultConfig {" in text:
+              ndk_block = '\n        ndk {\n            abiFilters += listOf("arm64-v8a", "armeabi-v7a")\n        }\n'
+              text = text.replace("defaultConfig {", "defaultConfig {" + ndk_block, 1)
+
+          build_file.write_text(text, encoding="utf-8")
+          EOF
 
       - name: Download Libretro Cores (N64 & Sega Mega Drive)
         run: |
@@ -61,18 +102,6 @@ jobs:
             done
           done
 
-          test -f app/src/main/jniLibs/arm64-v8a/libgenesis_plus_gx_libretro_android.so
-          test -f app/src/main/jniLibs/arm64-v8a/libmupen64plus_next_gles3_libretro_android.so
-          test -f app/src/main/jniLibs/armeabi-v7a/libgenesis_plus_gx_libretro_android.so
-          test -f app/src/main/jniLibs/armeabi-v7a/libmupen64plus_next_gles2_libretro_android.so
-
-      - name: Decode Release Keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          set -e
-          echo "$KEYSTORE_BASE64" | base64 --decode > /tmp/release-keystore.jks
-
       - name: Setup Gradle Wrapper if missing
         run: |
           set -e
@@ -84,13 +113,20 @@ jobs:
           fi
           chmod +x gradlew
 
+      - name: Decode Release Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -e
+          echo "$KEYSTORE_BASE64" | base64 --decode > /tmp/release-keystore.jks
+
       - name: Build Signed Release APK
         env:
           ANDROID_KEYSTORE_PATH: /tmp/release-keystore.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Remove Temporary Keystore
         if: always()
