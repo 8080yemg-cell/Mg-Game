@@ -58,58 +58,62 @@ jobs:
           set -e
           python3 - <<'EOF'
           from pathlib import Path
-          import re
 
-          kts_file = Path("libretrodroid/build.gradle.kts")
-          groovy_file = Path("libretrodroid/build.gradle")
-          build_file = kts_file if kts_file.exists() else groovy_file
-          if not build_file.exists():
-              raise SystemExit("لم يتم العثور على ملف بناء داخل libretrodroid")
+          mod_dir = Path("libretrodroid")
+          if not mod_dir.exists():
+              raise SystemExit("مجلد libretrodroid غير موجود")
 
-          is_kts = build_file.suffix == ".kts"
-          text = build_file.read_text(encoding="utf-8")
+          # إزالة أي ملف بناء قديم لتجنب التعارض
+          for f in ("build.gradle", "build.gradle.kts"):
+              p = mod_dir / f
+              if p.exists():
+                  p.unlink()
 
-          # 1. إزالة maven-publish وكتلة publishing
-          text = re.sub(r"apply\s+plugin:\s*['\"]maven-publish['\"].*\n?", "", text)
-          text = re.sub(r"id\s*\(\s*['\"]maven-publish['\"]\s*\).*\n?", "", text)
-          text = re.sub(r"\n?\s*publishing\s*\{[\s\S]*?\n\s*\}", "", text)
-          text = re.sub(r"\n?\s*afterEvaluate\s*\{[\s\S]*?publishing[\s\S]*?\n\s*\}", "", text)
+          has_cmake = (mod_dir / "src/main/cpp/CMakeLists.txt").exists() or (mod_dir / "CMakeLists.txt").exists()
+          cmake_path = "src/main/cpp/CMakeLists.txt" if (mod_dir / "src/main/cpp/CMakeLists.txt").exists() else "CMakeLists.txt"
 
-          # 2. توفير kotlin_version وإزالة مراجع rootProject.ext أو ndkVersion المتعارضة
-          text = re.sub(r"\$\{?kotlin_version\}?", "1.9.24", text)
-          text = re.sub(r"rootProject\.ext\.kotlin_version", "'1.9.24'", text)
-          text = re.sub(r"ext\.kotlin_version\s*=\s*['\"][^'\"]+['\"]", "", text)
-          text = re.sub(r'ndkVersion\s*=?\s*["\'][^"\']+["\']', "", text)
+          external_native = ""
+          if has_cmake:
+              external_native = f"""
+    externalNativeBuild {{
+        cmake {{
+            path "{cmake_path}"
+        }}
+    }}"""
 
-          # 3. إصلاح أي كتلة kotlinOptions مكسورة تركت jvmTarget بدون اسم الكتلة
-          text = re.sub(
-              r"(?m)^[ \t]*\{[ \t]*\r?\n[ \t]*jvmTarget\s*=\s*['\"]?\d+['\"]?\s*\r?\n[ \t]*\}",
-              "kotlinOptions {\n        jvmTarget = '17'\n    }",
-              text,
-          )
-          text = re.sub(r'jvmTarget\s*=\s*"17"', "jvmTarget = '17'", text)
+          gradle_text = f"""plugins {{
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+}}
 
-          # 4. مواءمة compileSdk و ABI حسب نوع الملف
-          if is_kts:
-              text = re.sub(r"compileSdk\s*=?\s*\d+", "compileSdk = 34", text)
-              ndk_block = '\n        ndk {\n            abiFilters += listOf("arm64-v8a", "armeabi-v7a")\n        }\n'
-          else:
-              text = re.sub(r"compileSdkVersion\s+\d+", "compileSdkVersion 34", text)
-              text = re.sub(r"compileSdk\s*=?\s*\d+", "compileSdk 34", text)
-              ndk_block = "\n        ndk {\n            abiFilters.addAll(['arm64-v8a', 'armeabi-v7a'])\n        }\n"
+android {{
+    namespace 'com.swordfish.libretrodroid'
+    compileSdk 34
 
-          text = re.sub(r"\n?\s*ndk\s*\{[\s\S]*?abiFilters[\s\S]*?\n\s*\}", "", text)
+    defaultConfig {{
+        minSdk 24
+        ndk {{
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }}
+    }}
 
-          if "defaultConfig {" in text:
-              text = text.replace("defaultConfig {", "defaultConfig {" + ndk_block, 1)
-          elif "defaultConfig{" in text:
-              text = text.replace("defaultConfig{", "defaultConfig {" + ndk_block, 1)
+    compileOptions {{
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }}
 
-          if not is_kts and "ext {" not in text:
-              text = "ext {\n    kotlin_version = '1.9.24'\n}\n\n" + text
+    kotlinOptions {{
+        jvmTarget = '17'
+    }}
+{external_native}
+}}
 
-          build_file.write_text(text, encoding="utf-8")
-          print(f"Aligned {build_file} (is_kts={is_kts})")
+dependencies {{
+    implementation 'androidx.core:core-ktx:1.13.1'
+}}
+"""
+          (mod_dir / "build.gradle").write_text(gradle_text, encoding="utf-8")
+          print("Wrote clean libretrodroid/build.gradle (has_cmake=" + str(has_cmake) + ")")
           EOF
 
       - name: Download Libretro Cores (N64 & Sega Mega Drive)
