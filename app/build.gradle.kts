@@ -47,7 +47,13 @@ android {
 
 configurations.all {
     resolutionStrategy {
-        force("androidx.graphics:graphics-core:1.0.0")
+        force(
+            "androidx.graphics:graphics-core:1.0.0",
+            "org.jetbrains.kotlin:kotlin-stdlib:1.9.24",
+            "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.24",
+            "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.24",
+            "org.jetbrains.kotlin:kotlin-reflect:1.9.24"
+        )
     }
 }
 
