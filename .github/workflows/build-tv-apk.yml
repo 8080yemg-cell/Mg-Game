@@ -60,23 +60,34 @@ jobs:
           from pathlib import Path
           import re
 
-          build_file = Path("libretrodroid/build.gradle.kts")
-          if not build_file.exists():
-              build_file = Path("libretrodroid/build.gradle")
+          kts_file = Path("libretrodroid/build.gradle.kts")
+          groovy_file = Path("libretrodroid/build.gradle")
+          build_file = kts_file if kts_file.exists() else groovy_file
           if not build_file.exists():
               raise SystemExit("لم يتم العثور على ملف بناء داخل libretrodroid")
 
+          is_kts = build_file.suffix == ".kts"
           text = build_file.read_text(encoding="utf-8")
-          text = re.sub(r"compileSdk\s*=?\s*\d+", "compileSdk = 34", text)
-          text = re.sub(r"compileSdkVersion\s+\d+", "compileSdkVersion 34", text)
-          text = re.sub(r"repositories\s*\{[\s\S]*?\n\s*\}", "", text)
-          text = re.sub(r'ndkVersion\s*=?\s*"[^"]+"', "", text)
 
-          if "abiFilters" not in text and "defaultConfig {" in text:
+          if is_kts:
+              text = re.sub(r"compileSdk\s*=?\s*\d+", "compileSdk = 34", text)
               ndk_block = '\n        ndk {\n            abiFilters += listOf("arm64-v8a", "armeabi-v7a")\n        }\n'
+          else:
+              text = re.sub(r"compileSdkVersion\s+\d+", "compileSdkVersion 34", text)
+              text = re.sub(r"compileSdk\s*=?\s*\d+", "compileSdk 34", text)
+              ndk_block = "\n        ndk {\n            abiFilters.addAll(['arm64-v8a', 'armeabi-v7a'])\n        }\n"
+
+          text = re.sub(r"repositories\s*\{[\s\S]*?\n\s*\}", "", text)
+          text = re.sub(r'ndkVersion\s*=?\s*["\'][^"\']+["\']', "", text)
+          text = re.sub(r"\n?\s*ndk\s*\{[\s\S]*?abiFilters[\s\S]*?\n\s*\}", "", text)
+
+          if "defaultConfig {" in text:
               text = text.replace("defaultConfig {", "defaultConfig {" + ndk_block, 1)
+          elif "defaultConfig{" in text:
+              text = text.replace("defaultConfig{", "defaultConfig {" + ndk_block, 1)
 
           build_file.write_text(text, encoding="utf-8")
+          print(f"Aligned {build_file} (is_kts={is_kts})")
           EOF
 
       - name: Download Libretro Cores (N64 & Sega Mega Drive)
@@ -109,7 +120,7 @@ jobs:
             GRADLE_VERSION="8.7"
             curl -fsSL -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
             unzip -q /tmp/gradle.zip -d /tmp/gradle
-            "/tmp/gradle/gradle-${GRADLE_VERSION}/bin/gradle" wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin
+            "/tmp/gradle/gradle-${GRADLE_VERSION}/bin/gradle" wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin --no-daemon
           fi
           chmod +x gradlew
 
