@@ -42,7 +42,7 @@ jobs:
         run: |
           set -e
           rm -rf /tmp/libretrodroid-src libretrodroid
-          git clone --depth 1 https://github.com/Swordfish90/LibretroDroid.git /tmp/libretrodroid-src
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/Swordfish90/LibretroDroid.git /tmp/libretrodroid-src
 
           if [ -d "/tmp/libretrodroid-src/libretrodroid" ]; then
             cp -r /tmp/libretrodroid-src/libretrodroid ./libretrodroid
@@ -63,7 +63,6 @@ jobs:
           if not mod_dir.exists():
               raise SystemExit("libretrodroid directory not found")
 
-          # Remove old build files to avoid conflicts
           for name in ("build.gradle", "build.gradle.kts"):
               p = mod_dir / name
               if p.exists():
