@@ -62,7 +62,7 @@ class CalibrationDialogFragment(
         root.addView(saveBtn)
 
         return AlertDialog.Builder(ctx)
-            .setTitle("معايرة الذراع - Mg Game Emu")
+            .setTitle("معايرة الذراع - Mg Games")
             .setView(root)
             .setNegativeButton("إغلاق", null)
             .create().apply {
