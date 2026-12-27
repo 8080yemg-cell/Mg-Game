@@ -69,20 +69,27 @@ jobs:
           is_kts = build_file.suffix == ".kts"
           text = build_file.read_text(encoding="utf-8")
 
-          # 1. إزالة maven-publish وكتلة publishing التي تطلب components.release
+          # 1. إزالة maven-publish وكتلة publishing
           text = re.sub(r"apply\s+plugin:\s*['\"]maven-publish['\"].*\n?", "", text)
           text = re.sub(r"id\s*\(\s*['\"]maven-publish['\"]\s*\).*\n?", "", text)
           text = re.sub(r"\n?\s*publishing\s*\{[\s\S]*?\n\s*\}", "", text)
           text = re.sub(r"\n?\s*afterEvaluate\s*\{[\s\S]*?publishing[\s\S]*?\n\s*\}", "", text)
 
-          # 2. توفير kotlin_version وإزالة مراجع rootProject.ext أو المستودعات المتعارضة
+          # 2. توفير kotlin_version وإزالة مراجع rootProject.ext أو ndkVersion المتعارضة
           text = re.sub(r"\$\{?kotlin_version\}?", "1.9.24", text)
           text = re.sub(r"rootProject\.ext\.kotlin_version", "'1.9.24'", text)
           text = re.sub(r"ext\.kotlin_version\s*=\s*['\"][^'\"]+['\"]", "", text)
-          text = re.sub(r"repositories\s*\{[\s\S]*?\n\s*\}", "", text)
           text = re.sub(r'ndkVersion\s*=?\s*["\'][^"\']+["\']', "", text)
 
-          # 3. مواءمة compileSdk و ABI حسب نوع الملف
+          # 3. إصلاح أي كتلة kotlinOptions مكسورة تركت jvmTarget بدون اسم الكتلة
+          text = re.sub(
+              r"(?m)^[ \t]*\{[ \t]*\r?\n[ \t]*jvmTarget\s*=\s*['\"]?\d+['\"]?\s*\r?\n[ \t]*\}",
+              "kotlinOptions {\n        jvmTarget = '17'\n    }",
+              text,
+          )
+          text = re.sub(r'jvmTarget\s*=\s*"17"', "jvmTarget = '17'", text)
+
+          # 4. مواءمة compileSdk و ABI حسب نوع الملف
           if is_kts:
               text = re.sub(r"compileSdk\s*=?\s*\d+", "compileSdk = 34", text)
               ndk_block = '\n        ndk {\n            abiFilters += listOf("arm64-v8a", "armeabi-v7a")\n        }\n'
@@ -98,7 +105,6 @@ jobs:
           elif "defaultConfig{" in text:
               text = text.replace("defaultConfig{", "defaultConfig {" + ndk_block, 1)
 
-          # 4. ضمان وجود ext.kotlin_version في أعلى ملف Groovy إن لزم
           if not is_kts and "ext {" not in text:
               text = "ext {\n    kotlin_version = '1.9.24'\n}\n\n" + text
 
