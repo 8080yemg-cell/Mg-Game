@@ -1,162 +1,120 @@
 package com.mg.gameemu
 
-import android.content.Context
-import android.hardware.input.InputManager
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.InputDevice
-import android.view.KeyEvent
-import android.view.MotionEvent
-import android.view.View
-import android.widget.FrameLayout
-import android.widget.Toast
+import android.os.Environment
+import android.provider.Settings
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import com.mg.gameemu.input.GamepadInterceptor
+import com.mg.gameemu.core.RomItem
+import com.mg.gameemu.core.RomScanner
+import com.mg.gameemu.input.CalibrationDialogFragment
 import com.mg.gameemu.input.ScanCodeMapper
-import com.swordfish.libretrodroid.GLRetroView
-import com.swordfish.libretrodroid.GLRetroViewData
-import java.io.File
 
-class GamePlayActivity : FragmentActivity() {
+class MainActivity : FragmentActivity() {
 
-    private lateinit var retroView: GLRetroView
-    private lateinit var gamepadInterceptor: GamepadInterceptor
-    private lateinit var stateFile: File
-    private lateinit var inputManager: InputManager
-
-    private val inputDeviceListener = object : InputManager.InputDeviceListener {
-        override fun onInputDeviceAdded(deviceId: Int) {
-            if (!::gamepadInterceptor.isInitialized) return
-            val device = inputManager.getInputDevice(deviceId) ?: return
-            val port = gamepadInterceptor.registerDevice(device) ?: return
-            val playerLabel = if (port == 0) "Player 1 (P1)" else "Player 2 (P2)"
-            showToast("تم توصيل $playerLabel: ${device.name}")
-        }
-
-        override fun onInputDeviceRemoved(deviceId: Int) {
-            if (!::gamepadInterceptor.isInitialized) return
-            val view = if (::retroView.isInitialized) retroView else null
-            val port = gamepadInterceptor.unregisterDevice(deviceId, view) ?: return
-            val playerLabel = if (port == 0) "Player 1 (P1)" else "Player 2 (P2)"
-            showToast("تم فصل ذراع $playerLabel")
-        }
-
-        override fun onInputDeviceChanged(deviceId: Int) {
-            if (!::gamepadInterceptor.isInitialized) return
-            val device = inputManager.getInputDevice(deviceId) ?: return
-            val port = gamepadInterceptor.getPortForDevice(deviceId) ?: return
-            val playerLabel = if (port == 0) "Player 1 (P1)" else "Player 2 (P2)"
-            showToast("تحديث $playerLabel: ${device.name}")
-        }
-    }
+    private lateinit var listView: ListView
+    private lateinit var statusText: TextView
+    private var roms: List<RomItem> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            )
-
-        val romPath = intent.getStringExtra("ROM_PATH") ?: return finish()
-        val romFile = File(romPath)
-        val coreName = detectCoreForRom(romPath)
-
-        val statesDir = File(filesDir, "states").apply { mkdirs() }
-        stateFile = File(statesDir, "${romFile.nameWithoutExtension}.state0")
-
-        val data = GLRetroViewData(this).apply {
-            coreFilePath = coreName
-            gameFilePath = romPath
-            savesDirectory = File(filesDir, "saves").apply { mkdirs() }.absolutePath
-            variables = arrayOf()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 28, 36, 28)
         }
 
-        retroView = GLRetroView(this, data)
-        lifecycle.addObserver(retroView)
-
-        val container = FrameLayout(this)
-        container.addView(retroView)
-        setContentView(container)
-
-        retroView.isFocusable = true
-        retroView.isFocusableInTouchMode = true
-        retroView.requestFocus()
-
-        val mapper = ScanCodeMapper(this)
-        gamepadInterceptor = GamepadInterceptor(
-            mapper = mapper,
-            onSaveState = { saveGameState() },
-            onLoadState = { loadGameState() },
-            onExitComboTriggered = { finish() }
-        )
-
-        inputManager = getSystemService(Context.INPUT_SERVICE) as InputManager
-        registerAlreadyConnectedDevices()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        inputManager.registerInputDeviceListener(inputDeviceListener, Handler(Looper.getMainLooper()))
-    }
-
-    override fun onPause() {
-        super.onPause()
-        inputManager.unregisterInputDeviceListener(inputDeviceListener)
-    }
-
-    private fun registerAlreadyConnectedDevices() {
-        for (id in InputDevice.getDeviceIds()) {
-            val device = inputManager.getInputDevice(id) ?: continue
-            val port = gamepadInterceptor.registerDevice(device) ?: continue
-            val playerLabel = if (port == 0) "Player 1 (P1)" else "Player 2 (P2)"
-            showToast("جاهز: $playerLabel (${device.name})")
+        val headerBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
         }
+
+        statusText = TextView(this).apply {
+            text = "Mg Games 0.1.0 - جاري البحث..."
+            textSize = 18f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val calibrateBtn = Button(this).apply {
+            text = "معايرة الذراع"
+            setOnClickListener {
+                CalibrationDialogFragment(ScanCodeMapper(this@MainActivity))
+                    .show(supportFragmentManager, "calibrate")
+            }
+        }
+
+        val rescanBtn = Button(this).apply {
+            text = "إعادة فحص"
+            setOnClickListener { loadRoms() }
+        }
+
+        headerBar.addView(statusText)
+        headerBar.addView(calibrateBtn)
+        headerBar.addView(rescanBtn)
+
+        listView = ListView(this).apply {
+            isFocusable = true
+            setOnItemClickListener { _, _, position, _ ->
+                val item = roms[position]
+                startActivity(
+                    Intent(this@MainActivity, GamePlayActivity::class.java).apply {
+                        putExtra("ROM_PATH", item.path)
+                    }
+                )
+            }
+        }
+
+        root.addView(headerBar)
+        root.addView(listView)
+        setContentView(root)
+
+        ensureStoragePermissionAndLoad()
     }
 
-    private fun saveGameState() {
-        val bytes = retroView.serializeState()
-        if (bytes.isNotEmpty()) {
-            stateFile.writeBytes(bytes)
-            showToast("تم حفظ الحالة (Slot 0)")
+    private fun ensureStoragePermissionAndLoad() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!Environment.isExternalStorageManager()) {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                statusText.text = "فعّل صلاحية الوصول للملفات ثم اضغط إعادة فحص"
+                return
+            }
         } else {
-            showToast("تعذر حفظ الحالة لهذه اللعبة")
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 101)
+                return
+            }
+        }
+        loadRoms()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            loadRoms()
         }
     }
 
-    private fun loadGameState() {
-        if (!stateFile.exists()) {
-            showToast("لا يوجد ملف حفظ سابق")
+    private fun loadRoms() {
+        roms = RomScanner.scanRoms()
+        if (roms.isEmpty()) {
+            statusText.text = "لم يتم العثور على ROMs (ضعها في /Roms أو USB)"
+            listView.adapter = null
             return
         }
-        val ok = retroView.unserializeState(stateFile.readBytes())
-        showToast(if (ok) "تم استرجاع الحالة (Slot 0)" else "فشل استرجاع الحالة")
-    }
-
-    private fun showToast(message: String) {
-        runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::gamepadInterceptor.isInitialized && gamepadInterceptor.handleKeyEvent(event, retroView)) {
-            return true
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
-    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (::gamepadInterceptor.isInitialized && gamepadInterceptor.handleMotionEvent(event, retroView)) {
-            return true
-        }
-        return super.dispatchGenericMotionEvent(event)
-    }
-
-    private fun detectCoreForRom(path: String): String = when {
-        path.endsWith(".n64", true) ||
-            path.endsWith(".z64", true) ||
-            path.endsWith(".v64", true) -> "libmupen64plus_next_gles3_libretro_android.so"
-        else -> "libgenesis_plus_gx_libretro_android.so"
+        statusText.text = "Mg Games 0.1.0 - الألعاب: ${roms.size}"
+        listView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, roms.map { "[${it.system}] ${it.title}" })
     }
 }
