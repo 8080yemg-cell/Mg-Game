@@ -61,59 +61,59 @@ jobs:
 
           mod_dir = Path("libretrodroid")
           if not mod_dir.exists():
-              raise SystemExit("مجلد libretrodroid غير موجود")
+              raise SystemExit("libretrodroid directory not found")
 
-          # إزالة أي ملف بناء قديم لتجنب التعارض
-          for f in ("build.gradle", "build.gradle.kts"):
-              p = mod_dir / f
+          # Remove old build files to avoid conflicts
+          for name in ("build.gradle", "build.gradle.kts"):
+              p = mod_dir / name
               if p.exists():
                   p.unlink()
 
-          has_cmake = (mod_dir / "src/main/cpp/CMakeLists.txt").exists() or (mod_dir / "CMakeLists.txt").exists()
-          cmake_path = "src/main/cpp/CMakeLists.txt" if (mod_dir / "src/main/cpp/CMakeLists.txt").exists() else "CMakeLists.txt"
+          cpp_cmake = mod_dir / "src/main/cpp/CMakeLists.txt"
+          root_cmake = mod_dir / "CMakeLists.txt"
+          has_cmake = cpp_cmake.exists() or root_cmake.exists()
+          cmake_path = "src/main/cpp/CMakeLists.txt" if cpp_cmake.exists() else "CMakeLists.txt"
 
           external_native = ""
           if has_cmake:
-              external_native = f"""
-    externalNativeBuild {{
-        cmake {{
-            path "{cmake_path}"
-        }}
-    }}"""
+              external_native = (
+                  "\n    externalNativeBuild {\n"
+                  "        cmake {\n"
+                  f'            path "{cmake_path}"\n'
+                  "        }\n"
+                  "    }"
+              )
 
-          gradle_text = f"""plugins {{
-    id 'com.android.library'
-    id 'org.jetbrains.kotlin.android'
-}}
+          gradle_text = (
+              "plugins {\n"
+              "    id 'com.android.library'\n"
+              "    id 'org.jetbrains.kotlin.android'\n"
+              "}\n\n"
+              "android {\n"
+              "    namespace 'com.swordfish.libretrodroid'\n"
+              "    compileSdk 34\n\n"
+              "    defaultConfig {\n"
+              "        minSdk 24\n"
+              "        ndk {\n"
+              "            abiFilters 'arm64-v8a', 'armeabi-v7a'\n"
+              "        }\n"
+              "    }\n\n"
+              "    compileOptions {\n"
+              "        sourceCompatibility JavaVersion.VERSION_17\n"
+              "        targetCompatibility JavaVersion.VERSION_17\n"
+              "    }\n\n"
+              "    kotlinOptions {\n"
+              "        jvmTarget = '17'\n"
+              "    }"
+              f"{external_native}\n"
+              "}\n\n"
+              "dependencies {\n"
+              "    implementation 'androidx.core:core-ktx:1.13.1'\n"
+              "}\n"
+          )
 
-android {{
-    namespace 'com.swordfish.libretrodroid'
-    compileSdk 34
-
-    defaultConfig {{
-        minSdk 24
-        ndk {{
-            abiFilters 'arm64-v8a', 'armeabi-v7a'
-        }}
-    }}
-
-    compileOptions {{
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }}
-
-    kotlinOptions {{
-        jvmTarget = '17'
-    }}
-{external_native}
-}}
-
-dependencies {{
-    implementation 'androidx.core:core-ktx:1.13.1'
-}}
-"""
           (mod_dir / "build.gradle").write_text(gradle_text, encoding="utf-8")
-          print("Wrote clean libretrodroid/build.gradle (has_cmake=" + str(has_cmake) + ")")
+          print(f"Wrote clean libretrodroid/build.gradle (has_cmake={has_cmake})")
           EOF
 
       - name: Download Libretro Cores (N64 & Sega Mega Drive)
