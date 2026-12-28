@@ -68,7 +68,7 @@ jobs:
 
           find ./libretrodroid -name "build.gradle*" -exec sed -i '/jitpack\.io/d' {} +
 
-      - name: Align Local LibretroDroid SDK & NDK
+      - name: Align App & LibretroDroid SDK (minSdk 21)
         run: |
           set -e
           mkdir -p app/src/main/res/drawable
@@ -80,16 +80,37 @@ jobs:
               android:viewportWidth="320"
               android:viewportHeight="180">
               <path
-                  android:fillColor="#121826"
+                  android:fillColor="#0E1117"
                   android:pathData="M0,0h320v180h-320z" />
           </vector>
           EOF
           fi
           sed -i 's|@mipmap/ic_banner|@drawable/ic_banner|g' app/src/main/AndroidManifest.xml
 
+          # ضبط minSdk 21 وضمان وجود documentfile وdebug signing في release
           python3 - <<'EOF'
           from pathlib import Path
           import re
+
+          app_gradle = Path("app/build.gradle.kts")
+          if app_gradle.exists():
+              txt = app_gradle.read_text(encoding="utf-8")
+              txt = re.sub(r"minSdk\s*=\s*\d+", "minSdk = 21", txt)
+              if "documentfile:documentfile" not in txt:
+                  txt = txt.replace(
+                      "dependencies {",
+                      'dependencies {\n    implementation("androidx.documentfile:documentfile:1.0.1")',
+                      1,
+                  )
+              if "signingConfig = signingConfigs.getByName(\"debug\")" not in txt and "buildTypes" in txt:
+                  txt = re.sub(
+                      r"(release\s*\{[^}]*?)(?=\n\s*\})",
+                      r'\1\n            signingConfig = signingConfigs.getByName("debug")',
+                      txt,
+                      count=1,
+                      flags=re.DOTALL,
+                  )
+              app_gradle.write_text(txt, encoding="utf-8")
 
           mod_dir = Path("libretrodroid")
           if not mod_dir.exists():
@@ -154,7 +175,7 @@ jobs:
               "    namespace 'com.swordfish.libretrodroid'\n"
               "    compileSdk 34\n\n"
               "    defaultConfig {\n"
-              "        minSdk 24\n"
+              "        minSdk 21\n"
               "        ndk {\n"
               "            abiFilters 'arm64-v8a', 'armeabi-v7a'\n"
               "        }\n"
@@ -175,7 +196,7 @@ jobs:
           )
 
           (mod_dir / "build.gradle").write_text(gradle_text, encoding="utf-8")
-          print(f"Wrote libretrodroid/build.gradle with {len(deps_lines)} deps (has_cmake={has_cmake})")
+          print(f"Wrote libretrodroid/build.gradle with minSdk 21 (has_cmake={has_cmake})")
           EOF
 
       - name: Patch EGL Imports if Needed
@@ -235,26 +256,37 @@ jobs:
           print(f"EGL import scan finished. Patched files: {patched_files}")
           EOF
 
-      - name: Download Libretro Cores (N64 & Sega Mega Drive)
+      - name: Download Libretro Cores (NES, Sega Mega Drive & N64)
         run: |
           set -e
           mkdir -p app/src/main/jniLibs/arm64-v8a
           mkdir -p app/src/main/jniLibs/armeabi-v7a
 
-          curl -fsSL -o /tmp/genesis_64.zip https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/genesis_plus_gx_libretro_android.so.zip
-          curl -fsSL -o /tmp/n64_64.zip https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/mupen64plus_next_gles3_libretro_android.so.zip
-          unzip -o /tmp/genesis_64.zip -d app/src/main/jniLibs/arm64-v8a/
-          unzip -o /tmp/n64_64.zip -d app/src/main/jniLibs/arm64-v8a/
+          download_core() {
+            local abi="$1"
+            local core="$2"
+            local url="https://buildbot.libretro.com/nightly/android/latest/${abi}/${core}_libretro_android.so.zip"
+            local zip_path="/tmp/${core}_${abi}.zip"
+            if curl -fsSL -o "$zip_path" "$url"; then
+              unzip -o "$zip_path" -d "app/src/main/jniLibs/${abi}/"
+            else
+              echo "Warning: failed to download ${core} for ${abi}"
+            fi
+          }
 
-          curl -fsSL -o /tmp/genesis_32.zip https://buildbot.libretro.com/nightly/android/latest/armeabi-v7a/genesis_plus_gx_libretro_android.so.zip
-          curl -fsSL -o /tmp/n64_32.zip https://buildbot.libretro.com/nightly/android/latest/armeabi-v7a/mupen64plus_next_gles2_libretro_android.so.zip
-          unzip -o /tmp/genesis_32.zip -d app/src/main/jniLibs/armeabi-v7a/
-          unzip -o /tmp/n64_32.zip -d app/src/main/jniLibs/armeabi-v7a/
+          for abi in arm64-v8a armeabi-v7a; do
+            download_core "$abi" "fceumm"
+            download_core "$abi" "genesis_plus_gx"
+            if [ "$abi" = "arm64-v8a" ]; then
+              download_core "$abi" "mupen64plus_next_gles3"
+            else
+              download_core "$abi" "mupen64plus_next_gles2"
+            fi
 
-          for dir in app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a; do
-            for file in "$dir"/*.so; do
+            for file in "app/src/main/jniLibs/${abi}"/*.so; do
+              [ -e "$file" ] || continue
               base=$(basename "$file")
-              [[ "$base" != lib* ]] && mv "$file" "$dir/lib$base"
+              [[ "$base" != lib* ]] && mv "$file" "app/src/main/jniLibs/${abi}/lib$base"
             done
           done
 
