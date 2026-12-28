@@ -20,9 +20,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import com.mg.gameemu.input.ScanCodeMapper
-import com.swordfish.libretrodroid.GLRetroView
-import com.swordfish.libretrodroid.GLRetroViewData
-import com.swordfish.libretrodroid.RetroView
 import java.io.File
 
 class GamePlayActivity : FragmentActivity() {
@@ -44,7 +41,8 @@ class GamePlayActivity : FragmentActivity() {
 
         val romPath = intent.getStringExtra("ROM_PATH").orEmpty()
         val romCore = intent.getStringExtra("ROM_CORE").orEmpty().ifBlank { "fceumm" }
-        val romTitle = intent.getStringExtra("ROM_TITLE").orEmpty().ifBlank { File(romPath).nameWithoutExtension }
+        val romTitle = intent.getStringExtra("ROM_TITLE").orEmpty()
+            .ifBlank { File(romPath).nameWithoutExtension }
 
         container = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#080A0F"))
@@ -56,7 +54,9 @@ class GamePlayActivity : FragmentActivity() {
         if (romFile.exists() && coreLibraryFile != null) {
             val mounted = mountLibretroView(romFile, coreLibraryFile)
             if (!mounted) {
-                showFallbackMessage("تعذر تهيئة نواة المحاكي ($romCore) على هذا الجهاز.")
+                showFallbackMessage(
+                    "تم العثور على النواة (${coreLibraryFile.name}) لكن تعذر ربط عرض LibretroView تلقائياً."
+                )
             }
         } else {
             val reason = when {
@@ -72,7 +72,7 @@ class GamePlayActivity : FragmentActivity() {
         container.addView(hudBar)
         container.addView(touchOverlay)
 
-        ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             hudBar.setPadding(
                 maxOf(36, sysBars.left + 20),
@@ -93,28 +93,46 @@ class GamePlayActivity : FragmentActivity() {
     }
 
     private fun mountLibretroView(romFile: File, coreLibraryFile: File): Boolean {
-        return try {
-            val savesDir = File(filesDir, "saves").apply { mkdirs() }
-            val systemDir = File(filesDir, "system").apply { mkdirs() }
+        val savesDir = File(filesDir, "saves").apply { mkdirs() }
+        val systemDir = File(filesDir, "system").apply { mkdirs() }
 
-            // محاولة استخدام GLRetroView أولاً ثم RetroView حسب نسخة libretrodroid المدمجة
-            val view: View = try {
-                val data = GLRetroViewData(this).apply {
-                    coreFilePath = coreLibraryFile.absolutePath
-                    gameFilePath = romFile.absolutePath
-                    systemDirectory = systemDir.absolutePath
-                    savesDirectory = savesDir.absolutePath
-                }
-                GLRetroView(this, data)
-            } catch (_: Throwable) {
-                RetroView(this).apply {
-                    try {
-                        val method = javaClass.methods.firstOrNull {
-                            it.name == "init" && it.parameterTypes.size >= 2
-                        }
-                        method?.invoke(this, coreLibraryFile.absolutePath, romFile.absolutePath)
-                    } catch (_: Throwable) {
-                    }
+        // 1) محاولة GLRetroView + GLRetroViewData عبر الانعكاس
+        try {
+            val dataClass = Class.forName("com.swordfish.libretrodroid.GLRetroViewData")
+            val viewClass = Class.forName("com.swordfish.libretrodroid.GLRetroView")
+
+            val data = dataClass.getConstructor(android.content.Context::class.java)
+                .newInstance(this)
+            setPropertyIfExists(data, "coreFilePath", coreLibraryFile.absolutePath)
+            setPropertyIfExists(data, "gameFilePath", romFile.absolutePath)
+            setPropertyIfExists(data, "systemDirectory", systemDir.absolutePath)
+            setPropertyIfExists(data, "savesDirectory", savesDir.absolutePath)
+
+            val view = viewClass.getConstructor(android.content.Context::class.java, dataClass)
+                .newInstance(this, data) as View
+
+            view.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            container.addView(view, 0)
+            retroView = view
+            return true
+        } catch (_: Throwable) {
+        }
+
+        // 2) محاولة RetroView كخيار احتياطي
+        try {
+            val viewClass = Class.forName("com.swordfish.libretrodroid.RetroView")
+            val view = viewClass.getConstructor(android.content.Context::class.java)
+                .newInstance(this) as View
+
+            view.javaClass.methods.firstOrNull {
+                it.name == "init" && it.parameterTypes.size >= 2
+            }?.let { m ->
+                try {
+                    m.invoke(view, coreLibraryFile.absolutePath, romFile.absolutePath)
+                } catch (_: Throwable) {
                 }
             }
 
@@ -124,10 +142,16 @@ class GamePlayActivity : FragmentActivity() {
             )
             container.addView(view, 0)
             retroView = view
-            true
+            return true
         } catch (_: Throwable) {
-            false
+            return false
         }
+    }
+
+    private fun setPropertyIfExists(target: Any, propName: String, value: Any) {
+        val setter = "set" + propName.replaceFirstChar { it.uppercase() }
+        target.javaClass.methods.firstOrNull { it.name == setter && it.parameterCount == 1 }
+            ?.invoke(target, value)
     }
 
     private fun resolveCoreLibrary(coreName: String): File? {
@@ -197,7 +221,6 @@ class GamePlayActivity : FragmentActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT
         )
 
-        // D-Pad يسار
         val dpadGrid = GridLayout(this@GamePlayActivity).apply {
             columnCount = 3
             rowCount = 3
@@ -232,7 +255,6 @@ class GamePlayActivity : FragmentActivity() {
         addPadCell("▼", KeyEvent.KEYCODE_DPAD_DOWN)
         addPadCell(null, null)
 
-        // أزرار التحكم يمين
         val actionsBox = LinearLayout(this@GamePlayActivity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
@@ -338,22 +360,31 @@ class GamePlayActivity : FragmentActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        val mapped = try {
-            mapper.mapKeyCode(keyCode)
-        } catch (_: Throwable) {
-            keyCode
+    private fun mapKeySafe(keyCode: Int): Int {
+        val candidates = listOf("mapKeyCode", "map", "getMappedKey")
+        for (name in candidates) {
+            try {
+                val method = mapper.javaClass.methods.firstOrNull {
+                    it.name == name && it.parameterCount == 1 &&
+                        (it.parameterTypes[0] == Int::class.javaPrimitiveType ||
+                            it.parameterTypes[0] == Int::class.javaObjectType)
+                } ?: continue
+                val res = method.invoke(mapper, keyCode)
+                if (res is Int) return res
+            } catch (_: Throwable) {
+            }
         }
+        return keyCode
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val mapped = mapKeySafe(keyCode)
         if (forwardKeyToRetro(KeyEvent.ACTION_DOWN, mapped, event)) return true
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        val mapped = try {
-            mapper.mapKeyCode(keyCode)
-        } catch (_: Throwable) {
-            keyCode
-        }
+        val mapped = mapKeySafe(keyCode)
         if (forwardKeyToRetro(KeyEvent.ACTION_UP, mapped, event)) return true
         return super.onKeyUp(keyCode, event)
     }
