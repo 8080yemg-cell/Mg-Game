@@ -13,7 +13,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -29,22 +28,8 @@ class MainActivity : FragmentActivity() {
     private var roms: List<RomItem> = emptyList()
 
     private val prefs by lazy { getSharedPreferences("mg_games_prefs", MODE_PRIVATE) }
-
-    private val pickRomFolderLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-            if (uri == null) return@registerForActivityResult
-
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: SecurityException) {
-                // بعض الأجهزة أو وحدات التخزين لا تدعم الصلاحية الدائمة لـ URI
-            }
-
-            prefs.edit().putString("roms_tree_uri", uri.toString()).apply()
-            loadRoms()
-        }
+    private val requestRomFolderCode = 202
+    private val requestStorageCode = 101
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,6 +52,7 @@ class MainActivity : FragmentActivity() {
         val calibrateBtn = Button(this).apply {
             text = "معايرة الذراع"
             isFocusable = true
+            isFocusableInTouchMode = true
             setOnClickListener {
                 CalibrationDialogFragment(ScanCodeMapper(this@MainActivity))
                     .show(supportFragmentManager, "calibrate")
@@ -76,6 +62,7 @@ class MainActivity : FragmentActivity() {
         val pickFolderBtn = Button(this).apply {
             text = "اختيار مجلد ROMs"
             isFocusable = true
+            isFocusableInTouchMode = true
             setOnClickListener { openRomFolderPicker() }
         }
 
@@ -103,12 +90,54 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun openRomFolderPicker() {
-        val savedUri = prefs.getString("roms_tree_uri", null)?.let(Uri::parse)
-        pickRomFolderLauncher.launch(savedUri)
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+            getSavedRomsUri()?.let {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    putExtra("android.provider.extra.INITIAL_URI", it)
+                }
+            }
+        }
+        try {
+            startActivityForResult(intent, requestRomFolderCode)
+        } catch (_: Exception) {
+            statusText.text = "تعذر فتح منتقي المجلدات على هذا الجهاز"
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestRomFolderCode && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val takeFlags = data.flags and (
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    if (takeFlags != 0) takeFlags else Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+            }
+            prefs.edit().putString("roms_tree_uri", uri.toString()).apply()
+            loadRoms()
+        }
     }
 
     private fun getSavedRomsUri(): Uri? =
-        prefs.getString("roms_tree_uri", null)?.let(Uri::parse)
+        prefs.getString("roms_tree_uri", null)?.let {
+            try {
+                Uri.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
 
     private fun ensureStoragePermissionAndLoad() {
         if (getSavedRomsUri() != null) {
@@ -118,7 +147,10 @@ class MainActivity : FragmentActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
-                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                } catch (_: Exception) {
+                }
                 statusText.text = "فعّل صلاحية الملفات أو اضغط اختيار مجلد ROMs"
                 return
             }
@@ -128,16 +160,24 @@ class MainActivity : FragmentActivity() {
                 Manifest.permission.READ_EXTERNAL_STORAGE
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 101)
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE),
+                    requestStorageCode
+                )
                 return
             }
         }
         loadRoms()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 101) {
+        if (requestCode == requestStorageCode) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
                 loadRoms()
             } else {
@@ -151,7 +191,7 @@ class MainActivity : FragmentActivity() {
         roms = RomScanner.scanRoms()
         if (roms.isEmpty()) {
             val sourceHint = savedUri?.lastPathSegment ?: "/Roms أو USB"
-            statusText.text = "لا توجد ROMs في: $sourceHint"
+            statusText.text = "لم يتم العثور على ROMs في: $sourceHint"
             listView.adapter = null
             return
         }
