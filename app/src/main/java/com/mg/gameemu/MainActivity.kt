@@ -4,7 +4,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -15,7 +14,9 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.fragment.app.FragmentActivity
 import com.mg.gameemu.core.RomItem
@@ -44,6 +45,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyImmersiveBars()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -88,13 +90,12 @@ class MainActivity : FragmentActivity() {
                 setStroke(2, Color.parseColor("#374151"))
             }
             background = bg
-            val lp = LinearLayout.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 setMargins(10, 0, 10, 0)
             }
-            layoutParams = lp
             setPadding(28, 16, 28, 16)
         }
 
@@ -153,6 +154,36 @@ class MainActivity : FragmentActivity() {
         loadRoms()
     }
 
+    override fun onResume() {
+        super.onResume()
+        applyImmersiveBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveBars()
+        }
+    }
+
+    private fun applyImmersiveBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
+    }
+
     private fun openRomFolderPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
@@ -200,7 +231,6 @@ class MainActivity : FragmentActivity() {
         }
 
         if (found.isEmpty()) {
-            // fallback للمسارات التقليدية القديمة إن وُجدت
             val legacy: List<RomItem> = try { RomScanner.scanRoms() } catch (_: Exception) { emptyList() }
             legacy.forEach { item ->
                 val f = File(item.path)
@@ -210,7 +240,16 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        roms = found.sortedBy { it.title.lowercase() }
+        // إزالة التكرار: إعطاء الأولوية للملف المباشر على ZIP عند تطابق الاسم
+        val deduped = linkedMapOf<String, RomEntry>()
+        for (entry in found.sortedWith(compareBy({ it.system == "ZIP" }, { it.title.lowercase() }))) {
+            val key = entry.title.trim().lowercase()
+            if (!deduped.containsKey(key)) {
+                deduped[key] = entry
+            }
+        }
+
+        roms = deduped.values.sortedBy { it.title.lowercase() }
         if (roms.isEmpty()) {
             statusText.text = "لم يتم العثور على ملفات NES أو ZIP في المجلد المحدد"
             listView.adapter = null
@@ -218,7 +257,7 @@ class MainActivity : FragmentActivity() {
         }
 
         statusText.text = "الألعاب الجاهزة: ${roms.size} — اختر لعبة للتشغيل"
-        val labels = roms.map { "[${it.system}] ${it.title}" }
+        val labels = roms.map { "[${it.system}]${it.title}" }
         listView.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val v = super.getView(position, convertView, parent) as TextView
