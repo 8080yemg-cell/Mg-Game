@@ -1,92 +1,156 @@
 package com.mg.gameemu
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
-import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.documentfile.provider.DocumentFile
 import androidx.fragment.app.FragmentActivity
 import com.mg.gameemu.core.RomItem
 import com.mg.gameemu.core.RomScanner
 import com.mg.gameemu.input.CalibrationDialogFragment
 import com.mg.gameemu.input.ScanCodeMapper
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipInputStream
 
 class MainActivity : FragmentActivity() {
 
     private lateinit var listView: ListView
     private lateinit var statusText: TextView
-    private var roms: List<RomItem> = emptyList()
+    private var roms: List<RomEntry> = emptyList()
 
     private val prefs by lazy { getSharedPreferences("mg_games_prefs", MODE_PRIVATE) }
     private val requestRomFolderCode = 202
-    private val requestStorageCode = 101
+
+    data class RomEntry(
+        val title: String,
+        val system: String,
+        val uri: Uri,
+        val displayName: String
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 28, 36, 28)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.parseColor("#0E1117"))
+            setPadding(48, 36, 48, 36)
         }
 
-        val headerBar = LinearLayout(this).apply {
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(
+                maxOf(48, sysBars.left + 24),
+                maxOf(36, sysBars.top + 20),
+                maxOf(48, sysBars.right + 24),
+                maxOf(36, sysBars.bottom + 20)
+            )
+            insets
+        }
+
+        val titleView = TextView(this).apply {
+            text = "MG GAMES"
+            textSize = 24f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 12)
+        }
+
+        val controlsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 16)
         }
 
-        statusText = TextView(this).apply {
-            text = "Mg Games 0.1.0 - جاري البحث..."
-            textSize = 18f
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val calibrateBtn = Button(this).apply {
-            text = "معايرة الذراع"
+        fun makeBtn(label: String, accent: Boolean = false): Button = Button(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
             isFocusable = true
             isFocusableInTouchMode = true
+            val bg = GradientDrawable().apply {
+                cornerRadius = 18f
+                setColor(Color.parseColor(if (accent) "#2563EB" else "#1F2937"))
+                setStroke(2, Color.parseColor("#374151"))
+            }
+            background = bg
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(10, 0, 10, 0)
+            }
+            layoutParams = lp
+            setPadding(28, 16, 28, 16)
+        }
+
+        val pickBtn = makeBtn("اختيار مجلد ROMs", accent = true).apply {
+            setOnClickListener { openRomFolderPicker() }
+        }
+        val calibrateBtn = makeBtn("معايرة الذراع").apply {
             setOnClickListener {
                 CalibrationDialogFragment(ScanCodeMapper(this@MainActivity))
                     .show(supportFragmentManager, "calibrate")
             }
         }
-
-        val pickFolderBtn = Button(this).apply {
-            text = "اختيار مجلد ROMs"
-            isFocusable = true
-            isFocusableInTouchMode = true
-            setOnClickListener { openRomFolderPicker() }
+        val rescanBtn = makeBtn("إعادة فحص").apply {
+            setOnClickListener { loadRoms() }
         }
 
-        headerBar.addView(statusText)
-        headerBar.addView(calibrateBtn)
-        headerBar.addView(pickFolderBtn)
+        controlsBar.addView(pickBtn)
+        controlsBar.addView(calibrateBtn)
+        controlsBar.addView(rescanBtn)
+
+        statusText = TextView(this).apply {
+            text = "اختر مجلد الألعاب (NES / ZIP)"
+            textSize = 15f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            gravity = Gravity.CENTER
+            maxLines = 2
+            setPadding(16, 8, 16, 16)
+        }
+
+        val cardBg = GradientDrawable().apply {
+            cornerRadius = 20f
+            setColor(Color.parseColor("#161B22"))
+            setStroke(2, Color.parseColor("#262C36"))
+        }
 
         listView = ListView(this).apply {
             isFocusable = true
+            background = cardBg
+            dividerHeight = 1
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
             setOnItemClickListener { _, _, position, _ ->
-                val item = roms[position]
-                startActivity(
-                    Intent(this@MainActivity, GamePlayActivity::class.java).apply {
-                        putExtra("ROM_PATH", item.path)
-                    }
-                )
+                launchRom(roms[position])
             }
         }
 
-        root.addView(headerBar)
+        root.addView(titleView)
+        root.addView(controlsBar)
+        root.addView(statusText)
         root.addView(listView)
         setContentView(root)
 
-        ensureStoragePermissionAndLoad()
+        loadRoms()
     }
 
     private fun openRomFolderPicker() {
@@ -95,12 +159,6 @@ class MainActivity : FragmentActivity() {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             )
-            getSavedRomsUri()?.let {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                    putExtra("android.provider.extra.INITIAL_URI", it)
-                }
-            }
         }
         try {
             startActivityForResult(intent, requestRomFolderCode)
@@ -114,14 +172,14 @@ class MainActivity : FragmentActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == requestRomFolderCode && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            val takeFlags = data.flags and (
+            val flags = data.flags and (
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             try {
                 contentResolver.takePersistableUriPermission(
                     uri,
-                    if (takeFlags != 0) takeFlags else Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    if (flags != 0) flags else Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: SecurityException) {
             }
@@ -130,76 +188,134 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun getSavedRomsUri(): Uri? =
-        prefs.getString("roms_tree_uri", null)?.let {
-            try {
-                Uri.parse(it)
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-    private fun ensureStoragePermissionAndLoad() {
-        if (getSavedRomsUri() != null) {
-            loadRoms()
-            return
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                try {
-                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                } catch (_: Exception) {
-                }
-                statusText.text = "فعّل صلاحية الملفات أو اضغط اختيار مجلد ROMs"
-                return
-            }
-        } else {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE),
-                    requestStorageCode
-                )
-                return
-            }
-        }
-        loadRoms()
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == requestStorageCode) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                loadRoms()
-            } else {
-                statusText.text = "تم رفض صلاحية التخزين؛ استخدم اختيار مجلد ROMs"
-            }
-        }
-    }
-
     private fun loadRoms() {
-        val savedUri = getSavedRomsUri()
-        roms = RomScanner.scanRoms()
+        val rawUri = prefs.getString("roms_tree_uri", null)
+        val found = mutableListOf<RomEntry>()
+
+        if (rawUri != null) {
+            val tree = DocumentFile.fromTreeUri(this, Uri.parse(rawUri))
+            if (tree != null && tree.canRead()) {
+                collectRoms(tree, found)
+            }
+        }
+
+        if (found.isEmpty()) {
+            // fallback للمسارات التقليدية القديمة إن وُجدت
+            val legacy: List<RomItem> = try { RomScanner.scanRoms() } catch (_: Exception) { emptyList() }
+            legacy.forEach { item ->
+                val f = File(item.path)
+                if (f.exists()) {
+                    found.add(RomEntry(item.title, item.system, Uri.fromFile(f), f.name))
+                }
+            }
+        }
+
+        roms = found.sortedBy { it.title.lowercase() }
         if (roms.isEmpty()) {
-            val sourceHint = savedUri?.lastPathSegment ?: "/Roms أو USB"
-            statusText.text = "لم يتم العثور على ROMs في: $sourceHint"
+            statusText.text = "لم يتم العثور على ملفات NES أو ZIP في المجلد المحدد"
             listView.adapter = null
             return
         }
-        statusText.text = "Mg Games 0.1.0 - الألعاب: ${roms.size}"
-        listView.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_list_item_1,
-            roms.map { "[${it.system}] ${it.title}" }
+
+        statusText.text = "الألعاب الجاهزة: ${roms.size} — اختر لعبة للتشغيل"
+        val labels = roms.map { "[${it.system}] ${it.title}" }
+        listView.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getView(position, convertView, parent) as TextView
+                v.setTextColor(Color.WHITE)
+                v.textSize = 16f
+                v.gravity = Gravity.CENTER
+                v.setPadding(24, 24, 24, 24)
+                return v
+            }
+        }
+    }
+
+    private fun collectRoms(dir: DocumentFile, out: MutableList<RomEntry>) {
+        for (file in dir.listFiles()) {
+            if (file.isDirectory) {
+                collectRoms(file, out)
+                continue
+            }
+            val name = file.name ?: continue
+            val lower = name.lowercase()
+            val system = when {
+                lower.endsWith(".nes") -> "NES"
+                lower.endsWith(".sfc") || lower.endsWith(".smc") -> "SNES"
+                lower.endsWith(".md") || lower.endsWith(".gen") || lower.endsWith(".bin") -> "MD"
+                lower.endsWith(".z64") || lower.endsWith(".n64") -> "N64"
+                lower.endsWith(".zip") -> "ZIP"
+                else -> null
+            } ?: continue
+
+            val title = name.substringBeforeLast('.')
+            out.add(RomEntry(title, system, file.uri, name))
+        }
+    }
+
+    private fun launchRom(entry: RomEntry) {
+        val outDir = File(cacheDir, "active_roms").apply { mkdirs() }
+        val targetFile = if (entry.displayName.lowercase().endsWith(".zip")) {
+            extractRomFromZip(entry.uri, outDir)
+        } else {
+            copyUriToFile(entry.uri, File(outDir, entry.displayName))
+        }
+
+        if (targetFile == null || !targetFile.exists()) {
+            statusText.text = "تعذر تجهيز ملف اللعبة: ${entry.displayName}"
+            return
+        }
+
+        val coreName = detectCore(targetFile.name)
+        startActivity(
+            Intent(this, GamePlayActivity::class.java).apply {
+                putExtra("ROM_PATH", targetFile.absolutePath)
+                putExtra("ROM_CORE", coreName)
+                putExtra("ROM_TITLE", entry.title)
+            }
         )
+    }
+
+    private fun copyUriToFile(uri: Uri, dest: File): File? = try {
+        contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).use { output -> input.copyTo(output) }
+        }
+        dest
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun extractRomFromZip(zipUri: Uri, outDir: File): File? = try {
+        contentResolver.openInputStream(zipUri)?.use { raw ->
+            ZipInputStream(raw).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    val lower = entry.name.lowercase()
+                    if (!entry.isDirectory && (
+                            lower.endsWith(".nes") || lower.endsWith(".sfc") ||
+                                lower.endsWith(".smc") || lower.endsWith(".md") ||
+                                lower.endsWith(".gen") || lower.endsWith(".z64") ||
+                                lower.endsWith(".n64")
+                            )
+                    ) {
+                        val outFile = File(outDir, File(entry.name).name)
+                        FileOutputStream(outFile).use { out -> zip.copyTo(out) }
+                        return outFile
+                    }
+                    entry = zip.nextEntry
+                }
+            }
+        }
+        null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun detectCore(fileName: String): String = when {
+        fileName.endsWith(".nes", true) -> "fceumm"
+        fileName.endsWith(".sfc", true) || fileName.endsWith(".smc", true) -> "snes9x"
+        fileName.endsWith(".md", true) || fileName.endsWith(".gen", true) -> "genesis_plus_gx"
+        fileName.endsWith(".z64", true) || fileName.endsWith(".n64", true) -> "mupen64plus_next"
+        else -> "fceumm"
     }
 }
