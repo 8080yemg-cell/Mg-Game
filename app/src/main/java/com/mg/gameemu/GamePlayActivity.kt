@@ -1,5 +1,6 @@
 package com.mg.gameemu
 
+import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -32,6 +33,7 @@ class GamePlayActivity : FragmentActivity() {
     private var retroView: View? = null
     private var touchControlsVisible = true
     private lateinit var mapper: ScanCodeMapper
+    private var lastMountError: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,7 +57,7 @@ class GamePlayActivity : FragmentActivity() {
             val mounted = mountLibretroView(romFile, coreLibraryFile)
             if (!mounted) {
                 showFallbackMessage(
-                    "تم العثور على النواة (${coreLibraryFile.name}) لكن تعذر ربط عرض LibretroView تلقائياً."
+                    "تعذر تشغيل النواة (${coreLibraryFile.name})\nالسبب: $lastMountError"
                 )
             }
         } else {
@@ -95,63 +97,114 @@ class GamePlayActivity : FragmentActivity() {
     private fun mountLibretroView(romFile: File, coreLibraryFile: File): Boolean {
         val savesDir = File(filesDir, "saves").apply { mkdirs() }
         val systemDir = File(filesDir, "system").apply { mkdirs() }
+        val errors = mutableListOf<String>()
 
-        // 1) محاولة GLRetroView + GLRetroViewData عبر الانعكاس
-        try {
-            val dataClass = Class.forName("com.swordfish.libretrodroid.GLRetroViewData")
-            val viewClass = Class.forName("com.swordfish.libretrodroid.GLRetroView")
+        val viewClassNames = listOf(
+            "com.swordfish.libretrodroid.GLRetroView",
+            "com.swordfish.libretrodroid.RetroView"
+        )
+        val dataClassNames = listOf(
+            "com.swordfish.libretrodroid.GLRetroViewData",
+            "com.swordfish.libretrodroid.RetroViewData"
+        )
 
-            val data = dataClass.getConstructor(android.content.Context::class.java)
-                .newInstance(this)
-            setPropertyIfExists(data, "coreFilePath", coreLibraryFile.absolutePath)
-            setPropertyIfExists(data, "gameFilePath", romFile.absolutePath)
-            setPropertyIfExists(data, "systemDirectory", systemDir.absolutePath)
-            setPropertyIfExists(data, "savesDirectory", savesDir.absolutePath)
+        for (viewName in viewClassNames) {
+            val viewClass = try {
+                Class.forName(viewName)
+            } catch (t: Throwable) {
+                errors.add("$viewName: ${t.javaClass.simpleName}")
+                continue
+            }
 
-            val view = viewClass.getConstructor(android.content.Context::class.java, dataClass)
-                .newInstance(this, data) as View
-
-            view.layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            container.addView(view, 0)
-            retroView = view
-            return true
-        } catch (_: Throwable) {
-        }
-
-        // 2) محاولة RetroView كخيار احتياطي
-        try {
-            val viewClass = Class.forName("com.swordfish.libretrodroid.RetroView")
-            val view = viewClass.getConstructor(android.content.Context::class.java)
-                .newInstance(this) as View
-
-            view.javaClass.methods.firstOrNull {
-                it.name == "init" && it.parameterTypes.size >= 2
-            }?.let { m ->
+            // المحاولة 1: (Context, GLRetroViewData)
+            for (dataName in dataClassNames) {
                 try {
-                    m.invoke(view, coreLibraryFile.absolutePath, romFile.absolutePath)
-                } catch (_: Throwable) {
+                    val dataClass = Class.forName(dataName)
+                    val data = dataClass.getConstructor(Context::class.java).newInstance(this)
+                    setFieldOrSetter(data, "coreFilePath", coreLibraryFile.absolutePath)
+                    setFieldOrSetter(data, "gameFilePath", romFile.absolutePath)
+                    setFieldOrSetter(data, "systemDirectory", systemDir.absolutePath)
+                    setFieldOrSetter(data, "savesDirectory", savesDir.absolutePath)
+
+                    val ctor = viewClass.constructors.firstOrNull { c ->
+                        c.parameterTypes.size == 2 &&
+                            Context::class.java.isAssignableFrom(c.parameterTypes[0]) &&
+                            c.parameterTypes[1].isAssignableFrom(dataClass)
+                    }
+                    if (ctor != null) {
+                        val view = ctor.newInstance(this, data) as View
+                        attachRetroView(view)
+                        return true
+                    }
+                } catch (t: Throwable) {
+                    val cause = t.cause ?: t
+                    errors.add("$dataName: ${cause.javaClass.simpleName}: ${cause.message}")
                 }
             }
 
-            view.layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            container.addView(view, 0)
-            retroView = view
-            return true
-        } catch (_: Throwable) {
-            return false
+            // المحاولة 2: (Context) ثم init أو setters
+            try {
+                val simpleCtor = viewClass.getConstructor(Context::class.java)
+                val view = simpleCtor.newInstance(this) as View
+
+                val initMethod = view.javaClass.methods.firstOrNull { m ->
+                    m.name == "init" && m.parameterTypes.size >= 2 &&
+                        m.parameterTypes[0] == String::class.java &&
+                        m.parameterTypes[1] == String::class.java
+                }
+                if (initMethod != null) {
+                    when (initMethod.parameterTypes.size) {
+                        2 -> initMethod.invoke(view, coreLibraryFile.absolutePath, romFile.absolutePath)
+                        3 -> initMethod.invoke(view, coreLibraryFile.absolutePath, romFile.absolutePath, systemDir.absolutePath)
+                        else -> initMethod.invoke(
+                            view,
+                            coreLibraryFile.absolutePath,
+                            romFile.absolutePath,
+                            systemDir.absolutePath,
+                            savesDir.absolutePath
+                        )
+                    }
+                } else {
+                    setFieldOrSetter(view, "coreFilePath", coreLibraryFile.absolutePath)
+                    setFieldOrSetter(view, "gameFilePath", romFile.absolutePath)
+                    setFieldOrSetter(view, "systemDirectory", systemDir.absolutePath)
+                    setFieldOrSetter(view, "savesDirectory", savesDir.absolutePath)
+                }
+
+                attachRetroView(view)
+                return true
+            } catch (t: Throwable) {
+                val cause = t.cause ?: t
+                errors.add("$viewName(Context): ${cause.javaClass.simpleName}: ${cause.message}")
+            }
         }
+
+        lastMountError = errors.take(2).joinToString(" | ")
+        return false
     }
 
-    private fun setPropertyIfExists(target: Any, propName: String, value: Any) {
+    private fun attachRetroView(view: View) {
+        view.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        container.addView(view, 0)
+        retroView = view
+    }
+
+    private fun setFieldOrSetter(target: Any, propName: String, value: Any) {
         val setter = "set" + propName.replaceFirstChar { it.uppercase() }
-        target.javaClass.methods.firstOrNull { it.name == setter && it.parameterCount == 1 }
-            ?.invoke(target, value)
+        val m = target.javaClass.methods.firstOrNull { it.name == setter && it.parameterCount == 1 }
+        if (m != null) {
+            m.invoke(target, value)
+            return
+        }
+        try {
+            val f = target.javaClass.getDeclaredField(propName)
+            f.isAccessible = true
+            f.set(target, value)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun resolveCoreLibrary(coreName: String): File? {
@@ -231,16 +284,23 @@ class GamePlayActivity : FragmentActivity() {
             )
         }
 
+        val cellPx = (64 * resources.displayMetrics.density).toInt()
         fun addPadCell(label: String?, keyCode: Int?) {
             val cell = FrameLayout(this@GamePlayActivity).apply {
                 layoutParams = GridLayout.LayoutParams().apply {
-                    width = 96
-                    height = 96
-                    setMargins(4, 4, 4, 4)
+                    width = cellPx
+                    height = cellPx
+                    setMargins(3, 3, 3, 3)
                 }
             }
             if (label != null && keyCode != null) {
-                cell.addView(makePadButton(label, keyCode))
+                val btn = makePadButton(label, keyCode, sizeDp = 62).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                cell.addView(btn)
             }
             dpadGrid.addView(cell)
         }
@@ -270,15 +330,15 @@ class GamePlayActivity : FragmentActivity() {
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 12)
         }
-        metaRow.addView(makePadButton("SEL", KeyEvent.KEYCODE_BUTTON_SELECT, sizeDp = 72))
-        metaRow.addView(makePadButton("START", KeyEvent.KEYCODE_BUTTON_START, sizeDp = 88))
+        metaRow.addView(makePadButton("SEL", KeyEvent.KEYCODE_BUTTON_SELECT, sizeDp = 66))
+        metaRow.addView(makePadButton("START", KeyEvent.KEYCODE_BUTTON_START, sizeDp = 78))
 
         val faceRow = LinearLayout(this@GamePlayActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        faceRow.addView(makePadButton("B", KeyEvent.KEYCODE_BUTTON_B, accent = "#DC2626"))
-        faceRow.addView(makePadButton("A", KeyEvent.KEYCODE_BUTTON_A, accent = "#16A34A"))
+        faceRow.addView(makePadButton("B", KeyEvent.KEYCODE_BUTTON_B, sizeDp = 76, accent = "#DC2626"))
+        faceRow.addView(makePadButton("A", KeyEvent.KEYCODE_BUTTON_A, sizeDp = 76, accent = "#16A34A"))
 
         actionsBox.addView(metaRow)
         actionsBox.addView(faceRow)
@@ -303,13 +363,14 @@ class GamePlayActivity : FragmentActivity() {
     private fun makePadButton(
         label: String,
         keyCode: Int,
-        sizeDp: Int = 92,
+        sizeDp: Int = 74,
         accent: String = "#1F2937"
     ): Button = Button(this).apply {
         text = label
-        textSize = 14f
+        textSize = 13f
         setTextColor(Color.WHITE)
         isFocusable = false
+        setPadding(0, 0, 0, 0)
         val px = (sizeDp * resources.displayMetrics.density).toInt()
         layoutParams = LinearLayout.LayoutParams(px, px).apply {
             setMargins(8, 0, 8, 0)
@@ -319,7 +380,7 @@ class GamePlayActivity : FragmentActivity() {
             setColor(Color.parseColor(accent))
             setStroke(2, Color.parseColor("#94A3B8"))
         }
-        alpha = 0.78f
+        alpha = 0.80f
         setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -328,7 +389,7 @@ class GamePlayActivity : FragmentActivity() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    alpha = 0.78f
+                    alpha = 0.80f
                     dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
                     true
                 }
@@ -339,9 +400,9 @@ class GamePlayActivity : FragmentActivity() {
 
     private fun showFallbackMessage(message: String) {
         val tv = TextView(this).apply {
-            text = "$message\n\nتأكد من وجود ملفات .so للنواة داخل jniLibs"
+            text = message
             setTextColor(Color.WHITE)
-            textSize = 17f
+            textSize = 15f
             gravity = Gravity.CENTER
             setPadding(48, 48, 48, 48)
             layoutParams = FrameLayout.LayoutParams(
@@ -358,6 +419,16 @@ class GamePlayActivity : FragmentActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
     }
 
     private fun mapKeySafe(keyCode: Int): Int {
@@ -427,6 +498,13 @@ class GamePlayActivity : FragmentActivity() {
         super.onResume()
         enableImmersiveMode()
         invokeLifecycle("onResume")
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            enableImmersiveMode()
+        }
     }
 
     override fun onDestroy() {
