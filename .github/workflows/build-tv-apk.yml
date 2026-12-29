@@ -198,6 +198,22 @@ jobs:
           print(f"Wrote libretrodroid/build.gradle with minSdk 21 (has_cmake={has_cmake})")
           EOF
 
+      - name: Ensure LibretroDroid Module Included & Inspect Classes
+        run: |
+          set -e
+          for s in settings.gradle settings.gradle.kts; do
+            if [ -f "$s" ]; then
+              grep -q "libretrodroid" "$s" || echo 'include(":libretrodroid")' >> "$s"
+            fi
+          done
+
+          if [ -f "app/build.gradle.kts" ]; then
+            grep -q ":libretrodroid" app/build.gradle.kts || sed -i 's/dependencies {/dependencies {\n    implementation(project(":libretrodroid"))/' app/build.gradle.kts
+          fi
+
+          echo "--- Kotlin classes in libretrodroid ---"
+          grep -rnE "^(class|object|open class|abstract class) " libretrodroid/src | head -n 60 || true
+
       - name: Inspect LibretroDroid API Surface
         run: |
           find libretrodroid/src -name "*.kt" | head -n 40 || true
