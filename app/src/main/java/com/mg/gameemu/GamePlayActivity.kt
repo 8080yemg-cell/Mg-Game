@@ -101,142 +101,17 @@ class GamePlayActivity : FragmentActivity() {
         val systemDir = File(filesDir, "system").apply { mkdirs() }
         val errors = mutableListOf<String>()
 
-        val viewClassNames = listOf(
-            "com.swordfish.libretrodroid.GLRetroView",
-            "com.swordfish.libretrodroid.RetroView",
-            "com.swordfish.libretrodroid.LibretroDroidView"
-        )
-        val dataClassNames = listOf(
-            "com.swordfish.libretrodroid.GLRetroViewData",
-            "com.swordfish.libretrodroid.RetroViewData"
-        )
-
-        for (viewName in viewClassNames) {
-            val viewClass = try {
-                Class.forName(viewName)
-            } catch (t: Throwable) {
-                errors.add("$viewName: ${t.javaClass.simpleName}")
-                continue
-            }
-
-            for (dataName in dataClassNames) {
-                try {
-                    val dataClass = Class.forName(dataName)
-                    val data = dataClass.getConstructor(Context::class.java).newInstance(this)
-                    setFieldOrSetter(data, "coreFilePath", coreLibraryFile.absolutePath)
-                    setFieldOrSetter(data, "gameFilePath", romFile.absolutePath)
-                    setFieldOrSetter(data, "systemDirectory", systemDir.absolutePath)
-                    setFieldOrSetter(data, "savesDirectory", savesDir.absolutePath)
-
-                    val ctor = viewClass.constructors.firstOrNull { c ->
-                        c.parameterTypes.size == 2 &&
-                            Context::class.java.isAssignableFrom(c.parameterTypes[0]) &&
-                            c.parameterTypes[1].isAssignableFrom(dataClass)
-                    }
-                    if (ctor != null) {
-                        val view = ctor.newInstance(this, data) as View
-                        attachRetroView(view)
-                        return true
-                    }
-                } catch (t: Throwable) {
-                    val cause = t.cause ?: t
-                    errors.add("$dataName: ${cause.javaClass.simpleName}")
-                }
-            }
-
-            try {
-                val simpleCtor = viewClass.getConstructor(Context::class.java)
-                val view = simpleCtor.newInstance(this) as View
-
-                val initMethod = view.javaClass.methods.firstOrNull { m ->
-                    m.name == "init" && m.parameterTypes.size >= 2 &&
-                        m.parameterTypes[0] == String::class.java &&
-                        m.parameterTypes[1] == String::class.java
-                }
-                if (initMethod != null) {
-                    when (initMethod.parameterTypes.size) {
-                        2 -> initMethod.invoke(view, coreLibraryFile.absolutePath, romFile.absolutePath)
-                        3 -> initMethod.invoke(
-                            view,
-                            coreLibraryFile.absolutePath,
-                            romFile.absolutePath,
-                            systemDir.absolutePath
-                        )
-                        else -> initMethod.invoke(
-                            view,
-                            coreLibraryFile.absolutePath,
-                            romFile.absolutePath,
-                            systemDir.absolutePath,
-                            savesDir.absolutePath
-                        )
-                    }
-                } else {
-                    setFieldOrSetter(view, "coreFilePath", coreLibraryFile.absolutePath)
-                    setFieldOrSetter(view, "gameFilePath", romFile.absolutePath)
-                    setFieldOrSetter(view, "systemDirectory", systemDir.absolutePath)
-                    setFieldOrSetter(view, "savesDirectory", savesDir.absolutePath)
-                }
-
-                attachRetroView(view)
-                return true
-            } catch (t: Throwable) {
-                val cause = t.cause ?: t
-                errors.add("$viewName(Context): ${cause.javaClass.simpleName}")
-            }
-        }
-
-        // محاولة الربط عبر LibretroDroidSession + LibretroDroidRenderer وGLSurfaceView
         try {
             val sessionClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidSession")
             val rendererClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidRenderer")
 
-            val glSurfaceView = GLSurfaceView(this).apply {
-                setEGLContextClientVersion(2)
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+            val session = createInstanceFlexible(
+                sessionClass,
+                listOf(
+                    arrayOf(Context::class.java) to arrayOf<Any>(this),
+                    emptyArray<Class<*>>() to emptyArray<Any>()
                 )
-            }
-
-            val renderer = rendererClass.constructors
-                .sortedBy { it.parameterTypes.size }
-                .firstNotNullOfOrNull { ctor ->
-                    try {
-                        when (ctor.parameterTypes.size) {
-                            0 -> ctor.newInstance()
-                            1 -> if (Context::class.java.isAssignableFrom(ctor.parameterTypes[0])) {
-                                ctor.newInstance(this)
-                            } else {
-                                null
-                            }
-                            else -> null
-                        }
-                    } catch (_: Throwable) {
-                        null
-                    }
-                }
-
-            if (renderer is GLSurfaceView.Renderer) {
-                glSurfaceView.setRenderer(renderer)
-            }
-
-            val session = sessionClass.constructors
-                .sortedBy { it.parameterTypes.size }
-                .firstNotNullOfOrNull { ctor ->
-                    try {
-                        when (ctor.parameterTypes.size) {
-                            0 -> ctor.newInstance()
-                            1 -> if (Context::class.java.isAssignableFrom(ctor.parameterTypes[0])) {
-                                ctor.newInstance(this)
-                            } else {
-                                null
-                            }
-                            else -> null
-                        }
-                    } catch (_: Throwable) {
-                        null
-                    }
-                }
+            )
 
             if (session != null) {
                 setFieldOrSetter(session, "corePath", coreLibraryFile.absolutePath)
@@ -245,19 +120,115 @@ class GamePlayActivity : FragmentActivity() {
                 setFieldOrSetter(session, "gameFilePath", romFile.absolutePath)
                 setFieldOrSetter(session, "systemDirectory", systemDir.absolutePath)
                 setFieldOrSetter(session, "savesDirectory", savesDir.absolutePath)
-                invokeZeroOrContextLifecycle(session, "onCreate")
+
+                invokeMatchingMethod(
+                    session,
+                    listOf("loadGame", "initialize", "init", "start", "onCreate"),
+                    coreLibraryFile.absolutePath,
+                    romFile.absolutePath,
+                    systemDir.absolutePath,
+                    savesDir.absolutePath
+                )
                 activeSession = session
             }
 
-            attachRetroView(glSurfaceView)
-            return true
+            val renderer = createInstanceFlexible(
+                rendererClass,
+                listOf(
+                    arrayOf(Context::class.java, sessionClass) to
+                        arrayOfNotNull(this, session),
+                    arrayOf(sessionClass) to arrayOfNotNull(session),
+                    arrayOf(Context::class.java) to arrayOf<Any>(this),
+                    emptyArray<Class<*>>() to emptyArray<Any>()
+                )
+            )
+
+            val glSurfaceView = GLSurfaceView(this).apply {
+                setEGLContextClientVersion(2)
+                preserveEGLContextOnPause = true
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            if (renderer is GLSurfaceView.Renderer) {
+                glSurfaceView.setRenderer(renderer)
+                glSurfaceView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                attachRetroView(glSurfaceView)
+                return true
+            }
+
+            errors.add("Renderer لم يطبق GLSurfaceView.Renderer")
         } catch (t: Throwable) {
             val cause = t.cause ?: t
-            errors.add("Session: ${cause.javaClass.simpleName}: ${cause.message}")
+            errors.add("Session/Renderer: ${cause.javaClass.simpleName}: ${cause.message}")
         }
 
-        lastMountError = errors.takeLast(2).joinToString(" | ")
+        lastMountError = errors.joinToString(" | ")
         return false
+    }
+
+    private fun createInstanceFlexible(
+        clazz: Class<*>,
+        attempts: List<Pair<Array<Class<*>>, Array<Any>>>
+    ): Any? {
+        for ((types, args) in attempts) {
+            if (args.size != types.size) continue
+            try {
+                val ctor = clazz.constructors.firstOrNull { c ->
+                    c.parameterTypes.size == types.size &&
+                        c.parameterTypes.zip(types).all { (actual, expected) ->
+                            actual.isAssignableFrom(expected)
+                        }
+                }
+                if (ctor != null) {
+                    return ctor.newInstance(*args)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    private fun invokeMatchingMethod(
+        target: Any,
+        names: List<String>,
+        corePath: String,
+        gamePath: String,
+        systemDir: String,
+        savesDir: String
+    ) {
+        for (name in names) {
+            val m = target.javaClass.methods.firstOrNull { it.name == name } ?: continue
+            try {
+                when (m.parameterCount) {
+                    0 -> {
+                        m.invoke(target)
+                        return
+                    }
+                    1 -> {
+                        if (Context::class.java.isAssignableFrom(m.parameterTypes[0])) {
+                            m.invoke(target, this)
+                            return
+                        }
+                    }
+                    2 -> {
+                        m.invoke(target, corePath, gamePath)
+                        return
+                    }
+                    3 -> {
+                        m.invoke(target, corePath, gamePath, systemDir)
+                        return
+                    }
+                    4 -> {
+                        m.invoke(target, corePath, gamePath, systemDir, savesDir)
+                        return
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun attachRetroView(view: View) {
