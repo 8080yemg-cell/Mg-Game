@@ -43,32 +43,32 @@ jobs:
           set -e
           rm -rf /tmp/libretrodroid-src libretrodroid
 
+          REPO_URL="https://github.com/Swordfish90/LibretroDroid.git"
           mkdir -p /tmp/libretrodroid-src
           git -C /tmp/libretrodroid-src init -q
-          git -C /tmp/libretrodroid-src remote add origin https://github.com/Swordfish90/LibretroDroid.git
+          git -C /tmp/libretrodroid-src remote add origin "$REPO_URL"
 
-          LEGACY_REF=""
-          for ref in "v0.7.0" "v0.6.4" "v0.6.3" "v0.6.2" "v0.6.1" "v0.6.0"; do
-            if git -C /tmp/libretrodroid-src fetch --depth 1 origin "refs/tags/${ref}:refs/tags/${ref}" 2>/dev/null; then
-              LEGACY_REF="$ref"
-              git -C /tmp/libretrodroid-src checkout -q "tags/${ref}"
-              break
+          SELECTED_REF=""
+          for tag in "v0.7.0" "v0.6.4" "v0.6.3" "v0.6.2" "v0.6.1" "v0.6.0" "v0.5.0"; do
+            if git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/${tag}" >/dev/null 2>&1; then
+              if git -C /tmp/libretrodroid-src fetch --depth 1 origin "refs/tags/${tag}:refs/tags/${tag}"; then
+                git -C /tmp/libretrodroid-src checkout -q "tags/${tag}"
+                SELECTED_REF="tag:${tag}"
+                break
+              fi
             fi
           done
 
-          if [ -z "$LEGACY_REF" ]; then
-            echo "Tags unavailable, fetching shallow history to pick pre-session commit..."
-            git -C /tmp/libretrodroid-src fetch --depth 60 origin main
-            COMMIT_HASH=$(git -C /tmp/libretrodroid-src log --grep="Session" --invert-grep -n 1 --format="%H" origin/main || true)
-            if [ -n "$COMMIT_HASH" ]; then
-              git -C /tmp/libretrodroid-src checkout -q "$COMMIT_HASH"
-            else
-              git -C /tmp/libretrodroid-src checkout -q origin/main
-            fi
-          else
-            echo "Checked out legacy LibretroDroid tag: $LEGACY_REF"
+          if [ -z "$SELECTED_REF" ]; then
+            DEFAULT_BRANCH=$(git ls-remote --symref "$REPO_URL" HEAD | awk '/^ref:/ {sub("refs/heads/", "", $2); print $2; exit}')
+            DEFAULT_BRANCH="${DEFAULT_BRANCH:-master}"
+            echo "No legacy tag found; fetching default branch: ${DEFAULT_BRANCH}"
+            git -C /tmp/libretrodroid-src fetch --depth 1 origin "$DEFAULT_BRANCH"
+            git -C /tmp/libretrodroid-src checkout -q FETCH_HEAD
+            SELECTED_REF="branch:${DEFAULT_BRANCH}"
           fi
 
+          echo "Checked out LibretroDroid (${SELECTED_REF})"
           git -C /tmp/libretrodroid-src submodule update --init --recursive --depth 1 || true
 
           if [ -d "/tmp/libretrodroid-src/libretrodroid" ]; then
