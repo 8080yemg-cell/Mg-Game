@@ -3,14 +3,11 @@ package com.mg.gameemu
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -34,15 +31,9 @@ class GamePlayActivity : FragmentActivity() {
     private lateinit var statusBanner: TextView
 
     private var retroView: View? = null
-    private var activeSession: Any? = null
     private var touchControlsVisible = true
     private lateinit var mapper: ScanCodeMapper
     private var lastMountError: String = ""
-
-    private data class CtorAttempt(
-        val paramTypes: Array<Class<*>>,
-        val args: Array<Any>
-    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,200 +97,44 @@ class GamePlayActivity : FragmentActivity() {
     private fun mountLibretroView(romFile: File, coreLibraryFile: File): Boolean {
         val savesDir = File(filesDir, "saves").apply { mkdirs() }
         val systemDir = File(filesDir, "system").apply { mkdirs() }
-        val errors = mutableListOf<String>()
 
+        // 1) محاولة GLRetroView + GLRetroViewData (النسخ الكلاسيكية من LibretroDroid)
         try {
-            val sessionClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidSession")
+            val dataClass = Class.forName("com.swordfish.libretrodroid.GLRetroViewData")
+            val viewClass = Class.forName("com.swordfish.libretrodroid.GLRetroView")
 
-            val session = createInstanceFlexible(
-                sessionClass,
-                listOf(
-                    CtorAttempt(arrayOf<Class<*>>(Context::class.java), arrayOf<Any>(this)),
-                    CtorAttempt(emptyArray(), emptyArray())
-                )
-            )
+            val data = dataClass.getConstructor(Context::class.java).newInstance(this)
+            setFieldOrSetter(data, "coreFilePath", coreLibraryFile.absolutePath)
+            setFieldOrSetter(data, "gameFilePath", romFile.absolutePath)
+            setFieldOrSetter(data, "systemDirectory", systemDir.absolutePath)
+            setFieldOrSetter(data, "savesDirectory", savesDir.absolutePath)
 
-            if (session != null) {
-                setFieldOrSetter(session, "corePath", coreLibraryFile.absolutePath)
-                setFieldOrSetter(session, "coreFilePath", coreLibraryFile.absolutePath)
-                setFieldOrSetter(session, "gamePath", romFile.absolutePath)
-                setFieldOrSetter(session, "gameFilePath", romFile.absolutePath)
-                setFieldOrSetter(session, "systemDirectory", systemDir.absolutePath)
-                setFieldOrSetter(session, "savesDirectory", savesDir.absolutePath)
-
-                invokeMatchingMethod(
-                    session,
-                    listOf("loadGame", "initialize", "init", "start", "onCreate"),
-                    coreLibraryFile.absolutePath,
-                    romFile.absolutePath,
-                    systemDir.absolutePath,
-                    savesDir.absolutePath
-                )
-                activeSession = session
-
-                // ربط SurfaceView بالجلسة إذا كانت تملك دوال سطح (surfaceCreated / setSurface / attachSurface)
-                val surfaceView = SurfaceView(this).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            invokeSurfaceCallback(session, "surfaceCreated", holder.surface)
-                        }
-
-                        override fun surfaceChanged(
-                            holder: SurfaceHolder,
-                            format: Int,
-                            width: Int,
-                            height: Int
-                        ) {
-                            invokeSurfaceChanged(session, holder.surface, width, height)
-                        }
-
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            invokeSurfaceCallback(session, "surfaceDestroyed", holder.surface)
-                        }
-                    })
-                }
-                attachRetroView(surfaceView)
+            val ctor = viewClass.constructors.firstOrNull { c ->
+                c.parameterTypes.size == 2 &&
+                    Context::class.java.isAssignableFrom(c.parameterTypes[0]) &&
+                    c.parameterTypes[1].isAssignableFrom(dataClass)
+            }
+            if (ctor != null) {
+                val view = ctor.newInstance(this, data) as View
+                attachRetroView(view)
                 return true
             }
-
-            errors.add("تعذر إنشاء LibretroDroidSession")
-        } catch (t: Throwable) {
-            val cause = t.cause ?: t
-            errors.add("Session: ${cause.javaClass.simpleName}: ${cause.message}")
-        }
-
-        // محاولة احتياطية بـ GLSurfaceView مع أي Renderer يطبق GLSurfaceView.Renderer
-        try {
-            val rendererClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidRenderer")
-            if (GLSurfaceView.Renderer::class.java.isAssignableFrom(rendererClass)) {
-                val renderer = createInstanceFlexible(
-                    rendererClass,
-                    listOf(
-                        CtorAttempt(arrayOf<Class<*>>(Context::class.java), arrayOf<Any>(this)),
-                        CtorAttempt(emptyArray(), emptyArray())
-                    )
-                )
-                if (renderer is GLSurfaceView.Renderer) {
-                    val glSurfaceView = GLSurfaceView(this).apply {
-                        setEGLContextClientVersion(2)
-                        preserveEGLContextOnPause = true
-                        setRenderer(renderer)
-                        renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                    }
-                    attachRetroView(glSurfaceView)
-                    return true
-                }
-            }
-            errors.add("LibretroDroidRenderer غير متوافق مع GLSurfaceView.Renderer")
-        } catch (t: Throwable) {
-            val cause = t.cause ?: t
-            errors.add("Renderer: ${cause.javaClass.simpleName}")
-        }
-
-        lastMountError = errors.joinToString(" | ")
-        return false
-    }
-
-    private fun invokeSurfaceCallback(target: Any, methodName: String, surface: Any) {
-        val names = listOf(methodName, "setSurface", "attachSurface", "onSurfaceCreated")
-        for (n in names) {
-            val m = target.javaClass.methods.firstOrNull {
-                it.name == n && it.parameterCount == 1
-            } ?: continue
-            try {
-                m.invoke(target, surface)
-                return
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    private fun invokeSurfaceChanged(target: Any, surface: Any, width: Int, height: Int) {
-        val m = target.javaClass.methods.firstOrNull {
-            it.name == "surfaceChanged" && it.parameterCount == 3
-        }
-        if (m != null) {
-            try {
-                m.invoke(target, surface, width, height)
-                return
-            } catch (_: Throwable) {
-            }
-        }
-        val mSize = target.javaClass.methods.firstOrNull {
-            it.name == "onSurfaceChanged" && it.parameterCount == 2
-        }
-        try {
-            mSize?.invoke(target, width, height)
         } catch (_: Throwable) {
         }
-    }
 
-    private fun createInstanceFlexible(
-        clazz: Class<*>,
-        attempts: List<CtorAttempt>
-    ): Any? {
-        for (attempt in attempts) {
-            val types = attempt.paramTypes
-            val args = attempt.args
-            if (args.size != types.size) continue
-            try {
-                val ctor = clazz.constructors.firstOrNull { c ->
-                    c.parameterTypes.size == types.size &&
-                        c.parameterTypes.zip(types).all { (actual, expected) ->
-                            actual.isAssignableFrom(expected)
-                        }
-                }
-                if (ctor != null) {
-                    return ctor.newInstance(*args)
-                }
-            } catch (_: Throwable) {
+        // 2) فحص مُنشئ LibretroDroidSession لطباعة السبب الحقيقي
+        val sessionDetails = try {
+            val sessionClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidSession")
+            val ctors = sessionClass.declaredConstructors.joinToString(" ; ") { c ->
+                c.parameterTypes.joinToString(",") { it.simpleName }
             }
+            "LibretroDroidSession ctors: [$ctors]"
+        } catch (t: Throwable) {
+            "LibretroDroidSession missing: ${t.javaClass.simpleName}"
         }
-        return null
-    }
 
-    private fun invokeMatchingMethod(
-        target: Any,
-        names: List<String>,
-        corePath: String,
-        gamePath: String,
-        systemDir: String,
-        savesDir: String
-    ) {
-        for (name in names) {
-            val m = target.javaClass.methods.firstOrNull { it.name == name } ?: continue
-            try {
-                when (m.parameterCount) {
-                    0 -> {
-                        m.invoke(target)
-                        return
-                    }
-                    1 -> {
-                        if (Context::class.java.isAssignableFrom(m.parameterTypes[0])) {
-                            m.invoke(target, this)
-                            return
-                        }
-                    }
-                    2 -> {
-                        m.invoke(target, corePath, gamePath)
-                        return
-                    }
-                    3 -> {
-                        m.invoke(target, corePath, gamePath, systemDir)
-                        return
-                    }
-                    4 -> {
-                        m.invoke(target, corePath, gamePath, systemDir, savesDir)
-                        return
-                    }
-                }
-            } catch (_: Throwable) {
-            }
-        }
+        lastMountError = "GLRetroView غير موجود في هذه النسخة | $sessionDetails"
+        return false
     }
 
     private fun attachRetroView(view: View) {
@@ -623,14 +458,12 @@ class GamePlayActivity : FragmentActivity() {
     override fun onPause() {
         super.onPause()
         invokeLifecycle("onPause")
-        activeSession?.let { invokeZeroOrContextLifecycle(it, "onPause") }
     }
 
     override fun onResume() {
         super.onResume()
         enableImmersiveMode()
         invokeLifecycle("onResume")
-        activeSession?.let { invokeZeroOrContextLifecycle(it, "onResume") }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -642,7 +475,6 @@ class GamePlayActivity : FragmentActivity() {
 
     override fun onDestroy() {
         invokeLifecycle("onDestroy")
-        activeSession?.let { invokeZeroOrContextLifecycle(it, "onDestroy") }
         super.onDestroy()
     }
 
@@ -651,22 +483,6 @@ class GamePlayActivity : FragmentActivity() {
         try {
             target.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 0 }
                 ?.invoke(target)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun invokeZeroOrContextLifecycle(target: Any, name: String) {
-        try {
-            val zero = target.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 0 }
-            if (zero != null) {
-                zero.invoke(target)
-                return
-            }
-            val withCtx = target.javaClass.methods.firstOrNull {
-                it.name == name && it.parameterCount == 1 &&
-                    Context::class.java.isAssignableFrom(it.parameterTypes[0])
-            }
-            withCtx?.invoke(target, this)
         } catch (_: Throwable) {
         }
     }
