@@ -218,6 +218,9 @@ jobs:
         run: |
           find libretrodroid/src -name "*.kt" | head -n 40 || true
           grep -rnE "class (GLRetroView|RetroView|LibretroDroid)" libretrodroid/src | head -n 20 || true
+          grep -rnE "fun |class |constructor|loadGame|setGame|attach|initialize|create" \
+          libretrodroid/src/main/java/com/swordfish/libretrodroid/session/ \
+          libretrodroid/src/main/java/com/swordfish/libretrodroid/LibretroDroid.java | head -n 80 || true
 
       - name: Patch EGL Imports if Needed
         run: |
