@@ -141,7 +141,42 @@ class GamePlayActivity : FragmentActivity() {
                     errors.add("$dataName: ${cause.javaClass.simpleName}")
                 }
             }
+try {
+    val sessionClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidSession")
+    val glSurfaceView = android.opengl.GLSurfaceView(this).apply {
+        setEGLContextClientVersion(2)
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    }
 
+    val rendererClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidRenderer")
+    val renderer = rendererClass.constructors.firstOrNull()?.let { ctor ->
+        when (ctor.parameterTypes.size) {
+            0 -> ctor.newInstance()
+            else -> null
+        }
+    }
+    if (renderer is android.opengl.GLSurfaceView.Renderer) {
+        glSurfaceView.setRenderer(renderer)
+    }
+
+    val session = sessionClass.constructors.firstOrNull()?.newInstance()
+    if (session != null) {
+        setFieldOrSetter(session, "corePath", coreLibraryFile.absolutePath)
+        setFieldOrSetter(session, "gamePath", romFile.absolutePath)
+        setFieldOrSetter(session, "systemDirectory", systemDir.absolutePath)
+        setFieldOrSetter(session, "savesDirectory", savesDir.absolutePath)
+    }
+
+    container.addView(glSurfaceView, 0)
+    retroView = glSurfaceView
+    return true
+} catch (t: Throwable) {
+    val cause = t.cause ?: t
+    errors.add("Session: ${cause.javaClass.simpleName}")
+}
             try {
                 val simpleCtor = viewClass.getConstructor(Context::class.java)
                 val view = simpleCtor.newInstance(this) as View
