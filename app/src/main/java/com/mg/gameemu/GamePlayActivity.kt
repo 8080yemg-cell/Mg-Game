@@ -57,7 +57,7 @@ class GamePlayActivity : FragmentActivity() {
             val mounted = mountLibretroView(romFile, coreLibraryFile)
             if (!mounted) {
                 showFallbackMessage(
-                    "تعذر تشغيل النواة (${coreLibraryFile.name})\nالسبب: $lastMountError"
+                    "تعذر تشغيل النواة (${coreLibraryFile.name})\n$lastMountError"
                 )
             }
         } else {
@@ -101,7 +101,8 @@ class GamePlayActivity : FragmentActivity() {
 
         val viewClassNames = listOf(
             "com.swordfish.libretrodroid.GLRetroView",
-            "com.swordfish.libretrodroid.RetroView"
+            "com.swordfish.libretrodroid.RetroView",
+            "com.swordfish.libretrodroid.LibretroDroidView"
         )
         val dataClassNames = listOf(
             "com.swordfish.libretrodroid.GLRetroViewData",
@@ -116,7 +117,6 @@ class GamePlayActivity : FragmentActivity() {
                 continue
             }
 
-            // المحاولة 1: (Context, GLRetroViewData)
             for (dataName in dataClassNames) {
                 try {
                     val dataClass = Class.forName(dataName)
@@ -138,11 +138,10 @@ class GamePlayActivity : FragmentActivity() {
                     }
                 } catch (t: Throwable) {
                     val cause = t.cause ?: t
-                    errors.add("$dataName: ${cause.javaClass.simpleName}: ${cause.message}")
+                    errors.add("$dataName: ${cause.javaClass.simpleName}")
                 }
             }
 
-            // المحاولة 2: (Context) ثم init أو setters
             try {
                 val simpleCtor = viewClass.getConstructor(Context::class.java)
                 val view = simpleCtor.newInstance(this) as View
@@ -175,7 +174,7 @@ class GamePlayActivity : FragmentActivity() {
                 return true
             } catch (t: Throwable) {
                 val cause = t.cause ?: t
-                errors.add("$viewName(Context): ${cause.javaClass.simpleName}: ${cause.message}")
+                errors.add("$viewName(Context): ${cause.javaClass.simpleName}")
             }
         }
 
@@ -399,18 +398,27 @@ class GamePlayActivity : FragmentActivity() {
     }
 
     private fun showFallbackMessage(message: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#CC111827"))
+            setPadding(32, 20, 32, 20)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = (96 * resources.displayMetrics.density).toInt()
+            }
+        }
         val tv = TextView(this).apply {
             text = message
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(48, 48, 48, 48)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
         }
-        container.addView(tv, 0)
+        box.addView(tv)
+        container.addView(box, 0)
     }
 
     private fun enableImmersiveMode() {
