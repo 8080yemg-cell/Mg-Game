@@ -87,7 +87,6 @@ jobs:
           fi
           sed -i 's|@mipmap/ic_banner|@drawable/ic_banner|g' app/src/main/AndroidManifest.xml
 
-          # ضبط minSdk 21 وضمان وجود documentfile وdebug signing في release
           python3 - <<'EOF'
           from pathlib import Path
           import re
@@ -102,7 +101,7 @@ jobs:
                       'dependencies {\n    implementation("androidx.documentfile:documentfile:1.0.1")',
                       1,
                   )
-              if "signingConfig = signingConfigs.getByName(\"debug\")" not in txt and "buildTypes" in txt:
+              if 'signingConfig = signingConfigs.getByName("debug")' not in txt and "buildTypes" in txt:
                   txt = re.sub(
                       r"(release\s*\{[^}]*?)(?=\n\s*\})",
                       r'\1\n            signingConfig = signingConfigs.getByName("debug")',
@@ -198,6 +197,11 @@ jobs:
           (mod_dir / "build.gradle").write_text(gradle_text, encoding="utf-8")
           print(f"Wrote libretrodroid/build.gradle with minSdk 21 (has_cmake={has_cmake})")
           EOF
+
+      - name: Inspect LibretroDroid API Surface
+        run: |
+          find libretrodroid/src -name "*.kt" | head -n 40 || true
+          grep -rnE "class (GLRetroView|RetroView|LibretroDroid)" libretrodroid/src | head -n 20 || true
 
       - name: Patch EGL Imports if Needed
         run: |
