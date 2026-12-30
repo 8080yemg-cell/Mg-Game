@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -40,6 +41,8 @@ class GamePlayActivity : FragmentActivity() {
     private var touchControlsVisible = true
     private lateinit var mapper: ScanCodeMapper
     private var lastMountError: String = ""
+    private var currentTitle: String = ""
+    private var currentCore: String = "fceumm"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,15 +51,15 @@ class GamePlayActivity : FragmentActivity() {
         enableImmersiveMode()
 
         val romPath = intent.getStringExtra("ROM_PATH").orEmpty()
-        val romCore = intent.getStringExtra("ROM_CORE").orEmpty().ifBlank { "fceumm" }
-        val romTitle = intent.getStringExtra("ROM_TITLE").orEmpty()
+        currentCore = intent.getStringExtra("ROM_CORE").orEmpty().ifBlank { "fceumm" }
+        currentTitle = intent.getStringExtra("ROM_TITLE").orEmpty()
             .ifBlank { File(romPath).nameWithoutExtension }
 
         container = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#080A0F"))
         }
 
-        val coreLibraryFile = resolveCoreLibrary(romCore)
+        val coreLibraryFile = resolveCoreLibrary(currentCore)
         val romFile = File(romPath)
 
         if (romFile.exists() && coreLibraryFile != null) {
@@ -69,12 +72,12 @@ class GamePlayActivity : FragmentActivity() {
         } else {
             val reason = when {
                 !romFile.exists() -> "ملف اللعبة غير موجود: $romPath"
-                else -> "ملف النواة غير موجود في jniLibs لـ: $romCore"
+                else -> "ملف النواة غير موجود في jniLibs لـ: $currentCore"
             }
             showFallbackMessage(reason)
         }
 
-        hudBar = buildHudBar(romTitle, romCore)
+        hudBar = buildHudBar(currentTitle, currentCore)
         touchOverlay = buildTouchOverlay()
 
         container.addView(hudBar)
@@ -161,7 +164,23 @@ class GamePlayActivity : FragmentActivity() {
             }
 
             attachRetroView(surfaceView)
-            invokeLifecycleMethod(session, "start")
+
+            val started = invokeLifecycleMethodWithResult(session, "start")
+            val methodsPreview = session.javaClass.declaredMethods
+                .map { it.name }
+                .distinct()
+                .take(6)
+                .joinToString(",")
+
+            runOnUiThread {
+                if (::statusBanner.isInitialized) {
+                    statusBanner.text = "$currentTitle  [$currentCore | start=$started]"
+                }
+                if (methodsPreview.isNotBlank()) {
+                    Toast.makeText(this, methodsPreview, Toast.LENGTH_LONG).show()
+                }
+            }
+
             return true
         } catch (t: Throwable) {
             val cause = t.cause ?: t
@@ -187,7 +206,6 @@ class GamePlayActivity : FragmentActivity() {
         systemDir: String,
         savesDir: String
     ): Any? {
-        // 1) البحث في دوال المصنع الثابتة / Companion
         val companion = runCatching {
             sessionClass.declaredFields.firstOrNull { it.name == "Companion" }?.apply { isAccessible = true }?.get(null)
         }.getOrNull()
@@ -205,7 +223,6 @@ class GamePlayActivity : FragmentActivity() {
             }
         }
 
-        // 2) تجربة البناة المتاحة (بما في ذلك غير العامة إن أمكن)
         val ctors = sessionClass.declaredConstructors.sortedBy { it.parameterCount }
         for (ctor in ctors) {
             ctor.isAccessible = true
@@ -669,5 +686,14 @@ class GamePlayActivity : FragmentActivity() {
             target.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 0 }
                 ?.invoke(target)
         }
+    }
+
+    private fun invokeLifecycleMethodWithResult(target: Any, name: String): Boolean {
+        val method = target.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 0 }
+            ?: return false
+        return runCatching {
+            method.invoke(target)
+            true
+        }.getOrDefault(false)
     }
 }
