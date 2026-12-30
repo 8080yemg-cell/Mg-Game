@@ -8,6 +8,8 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -23,6 +25,8 @@ import androidx.fragment.app.FragmentActivity
 import com.mg.gameemu.input.ScanCodeMapper
 import dalvik.system.DexFile
 import java.io.File
+import java.lang.reflect.Modifier
+import java.lang.reflect.Proxy
 
 class GamePlayActivity : FragmentActivity() {
 
@@ -32,6 +36,7 @@ class GamePlayActivity : FragmentActivity() {
     private lateinit var statusBanner: TextView
 
     private var retroView: View? = null
+    private var activeSession: Any? = null
     private var touchControlsVisible = true
     private lateinit var mapper: ScanCodeMapper
     private var lastMountError: String = ""
@@ -55,7 +60,7 @@ class GamePlayActivity : FragmentActivity() {
         val romFile = File(romPath)
 
         if (romFile.exists() && coreLibraryFile != null) {
-            val mounted = mountLibretroView(romFile, coreLibraryFile)
+            val mounted = mountSessionEngine(romFile, coreLibraryFile)
             if (!mounted) {
                 showFallbackMessage(
                     "تعذر تشغيل النواة (${coreLibraryFile.name})\n$lastMountError"
@@ -95,120 +100,200 @@ class GamePlayActivity : FragmentActivity() {
         setContentView(container)
     }
 
-    private fun mountLibretroView(romFile: File, coreLibraryFile: File): Boolean {
+    private fun mountSessionEngine(romFile: File, coreLibraryFile: File): Boolean {
         val savesDir = File(filesDir, "saves").apply { mkdirs() }
         val systemDir = File(filesDir, "system").apply { mkdirs() }
 
-        // 1) محاولة الربط المباشر مع GLRetroView / RetroView إن وُجدا
-        val directViewNames = listOf(
-            "com.swordfish.libretrodroid.GLRetroView",
-            "com.swordfish.libretrodroid.RetroView"
-        )
-        val directDataNames = listOf(
-            "com.swordfish.libretrodroid.GLRetroViewData",
-            "com.swordfish.libretrodroid.RetroViewData"
-        )
+        try {
+            val sessionClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidSession")
+            val configClass = Class.forName("com.swordfish.libretrodroid.SessionConfig")
+            val gameSourcePathClass = runCatching {
+                Class.forName("com.swordfish.libretrodroid.SessionConfig\$GameSource\$Path")
+            }.getOrNull()
 
-        for (viewName in directViewNames) {
-            try {
-                val viewClass = Class.forName(viewName)
-                for (dataName in directDataNames) {
-                    try {
-                        val dataClass = Class.forName(dataName)
-                        val data = dataClass.getConstructor(Context::class.java).newInstance(this)
-                        setFieldOrSetter(data, "coreFilePath", coreLibraryFile.absolutePath)
-                        setFieldOrSetter(data, "gameFilePath", romFile.absolutePath)
-                        setFieldOrSetter(data, "systemDirectory", systemDir.absolutePath)
-                        setFieldOrSetter(data, "savesDirectory", savesDir.absolutePath)
+            val gameSource = gameSourcePathClass?.let { srcClass ->
+                buildObjectWithFallbacks(
+                    srcClass,
+                    listOf(
+                        arrayOf(romFile.absolutePath),
+                        arrayOf(romFile.absolutePath, null)
+                    )
+                )
+            }
 
-                        val ctor = viewClass.constructors.firstOrNull { c ->
-                            c.parameterTypes.size == 2 &&
-                                Context::class.java.isAssignableFrom(c.parameterTypes[0]) &&
-                                c.parameterTypes[1].isAssignableFrom(dataClass)
-                        }
-                        if (ctor != null) {
-                            val view = ctor.newInstance(this, data) as View
-                            attachRetroView(view)
-                            return true
-                        }
-                    } catch (_: Throwable) {
-                    }
+            val sessionConfig = buildSessionConfig(
+                configClass = configClass,
+                corePath = coreLibraryFile.absolutePath,
+                gameSource = gameSource,
+                systemDir = systemDir.absolutePath,
+                savesDir = savesDir.absolutePath
+            )
+
+            val session = buildSessionInstance(sessionClass, sessionConfig)
+            if (session == null) {
+                val sigs = sessionClass.declaredConstructors.joinToString(" | ") { c ->
+                    c.parameterTypes.joinToString(",") { it.simpleName }
                 }
-            } catch (_: Throwable) {
+                lastMountError = "فشل إنشاء LibretroDroidSession\nCtors: $sigs"
+                return false
             }
-        }
 
-        // 2) فحص DEX الفعلي للكشف عن أي كلاس LibretroDroid موجود أو مُخفى بـ R8
-        val dexClasses = inspectLibretroDexClasses()
-        val viewCandidates = dexClasses.filter { name ->
-            name.startsWith("com.swordfish.libretrodroid.") &&
-                (name.endsWith("View") || name.contains("RetroView"))
-        }
+            activeSession = session
 
-        for (candidate in viewCandidates) {
-            try {
-                val clazz = Class.forName(candidate)
-                if (View::class.java.isAssignableFrom(clazz)) {
-                    val ctor = clazz.constructors.firstOrNull { c ->
-                        c.parameterTypes.size == 1 &&
-                            Context::class.java.isAssignableFrom(c.parameterTypes[0])
+            val surfaceView = SurfaceView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) {
+                        invokeSurfaceMethod(session, listOf("surfaceCreated", "onSurfaceCreated", "setSurface", "attachSurface"), holder.surface)
                     }
-                    if (ctor != null) {
-                        val view = ctor.newInstance(this) as View
-                        setFieldOrSetter(view, "coreFilePath", coreLibraryFile.absolutePath)
-                        setFieldOrSetter(view, "gameFilePath", romFile.absolutePath)
-                        setFieldOrSetter(view, "systemDirectory", systemDir.absolutePath)
-                        setFieldOrSetter(view, "savesDirectory", savesDir.absolutePath)
-                        attachRetroView(view)
-                        return true
+
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                        invokeSurfaceChanged(session, holder.surface, width, height)
                     }
-                }
-            } catch (_: Throwable) {
-            }
-        }
 
-        val sessionMatches = dexClasses.filter { it.contains("libretrodroid") && it.contains("Session") }
-        val sampleClasses = dexClasses
-            .filter { it.startsWith("com.swordfish.libretrodroid.") && !it.contains('$') }
-            .take(6)
-            .joinToString(", ") { it.substringAfterLast('.') }
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        invokeSurfaceMethod(session, listOf("surfaceDestroyed", "onSurfaceDestroyed", "detachSurface"), holder.surface)
+                    }
+                })
+            }
 
-        lastMountError = buildString {
-            append("GLRetroView غير موجود في DEX الحالي")
-            if (sessionMatches.isNotEmpty()) {
-                append(" | Sessions: ${sessionMatches.joinToString(", ") { it.substringAfterLast('.') }}")
-            } else {
-                append(" | Sessions: []")
-            }
-            if (sampleClasses.isNotEmpty()) {
-                append("\nClasses: [$sampleClasses]")
-            }
+            attachRetroView(surfaceView)
+            invokeLifecycleMethod(session, "start")
+            return true
+        } catch (t: Throwable) {
+            val cause = t.cause ?: t
+            lastMountError = "Session Error: ${cause.javaClass.simpleName}: ${cause.message.orEmpty()}"
+            return false
         }
-        return false
     }
 
-    @Suppress("DEPRECATION")
-    private fun inspectLibretroDexClasses(): List<String> {
-        val results = mutableListOf<String>()
-        val sourcePaths = buildList {
-            add(applicationInfo.sourceDir)
-            applicationInfo.splitSourceDirs?.let { addAll(it) }
-        }
-        for (path in sourcePaths) {
-            try {
-                val dex = DexFile(path)
-                val entries = dex.entries()
-                while (entries.hasMoreElements()) {
-                    val cls = entries.nextElement()
-                    if (cls.startsWith("com.swordfish.libretrodroid.")) {
-                        results.add(cls)
-                    }
+    private fun buildSessionConfig(
+        configClass: Class<*>,
+        corePath: String,
+        gameSource: Any?,
+        systemDir: String,
+        savesDir: String
+    ): Any? {
+        val candidates = listOfNotNull(
+            gameSource?.let { arrayOf<Any?>(corePath, it, systemDir, savesDir, emptyList<Any>(), false, false, null, null) },
+            gameSource?.let { arrayOf<Any?>(corePath, it, systemDir, savesDir) },
+            arrayOf<Any?>(corePath, gameSource, systemDir, savesDir)
+        )
+        buildObjectWithFallbacks(configClass, candidates)?.let { return it }
+
+        // محاولة عبر بناة Config بأقل عدد من المعاملات غير الفارغة
+        val sortedCtors = configClass.declaredConstructors
+            .filter { Modifier.isPublic(it.modifiers) }
+            .sortedBy { it.parameterCount }
+
+        for (ctor in sortedCtors) {
+            val args = ctor.parameterTypes.mapIndexed { idx, param ->
+                when {
+                    param == String::class.java && idx == 0 -> corePath
+                    param == String::class.java && systemDir.isNotEmpty() -> systemDir
+                    gameSource != null && param.isInstance(gameSource) -> gameSource
+                    param == Boolean::class.javaPrimitiveType || param == Boolean::class.javaObjectType -> false
+                    param == Int::class.javaPrimitiveType || param == Int::class.javaObjectType -> 0
+                    param == Float::class.javaPrimitiveType || param == Float::class.javaObjectType -> 1f
+                    List::class.java.isAssignableFrom(param) -> emptyList<Any>()
+                    Map::class.java.isAssignableFrom(param) -> emptyMap<Any, Any>()
+                    else -> null
                 }
-                dex.close()
-            } catch (_: Throwable) {
+            }.toTypedArray()
+
+            runCatching {
+                ctor.isAccessible = true
+                return ctor.newInstance(*args)
             }
         }
-        return results.distinct().sorted()
+        return null
+    }
+
+    private fun buildSessionInstance(sessionClass: Class<*>, sessionConfig: Any?): Any? {
+        val ctors = sessionClass.declaredConstructors
+            .filter { Modifier.isPublic(it.modifiers) }
+            .sortedBy { it.parameterCount }
+
+        for (ctor in ctors) {
+            val args = ctor.parameterTypes.map { param ->
+                when {
+                    Context::class.java.isAssignableFrom(param) -> this
+                    sessionConfig != null && param.isInstance(sessionConfig) -> sessionConfig
+                    param.name.contains("CoroutineScope") -> createDummyCoroutineScope(param)
+                    param.name.contains("Lifecycle") -> lifecycle
+                    List::class.java.isAssignableFrom(param) -> emptyList<Any>()
+                    Boolean::class.javaPrimitiveType || param == Boolean::class.javaObjectType -> true
+                    else -> null
+                }
+            }.toTypedArray()
+
+            runCatching {
+                ctor.isAccessible = true
+                return ctor.newInstance(*args)
+            }
+        }
+        return null
+    }
+
+    private fun createDummyCoroutineScope(scopeClass: Class<*>): Any? {
+        if (!scopeClass.isInterface) return null
+        return runCatching {
+            val emptyCtx = Class.forName("kotlin.coroutines.EmptyCoroutineContext")
+                .getField("INSTANCE").get(null)
+            Proxy.newProxyInstance(
+                scopeClass.classLoader,
+                arrayOf(scopeClass)
+            ) { _, method, _ ->
+                if (method.name == "getCoroutineContext") emptyCtx else null
+            }
+        }.getOrNull()
+    }
+
+    private fun buildObjectWithFallbacks(clazz: Class<*>, attempts: List<Array<Any?>>): Any? {
+        for (args in attempts) {
+            val ctor = clazz.declaredConstructors.firstOrNull { c ->
+                c.parameterCount == args.size && c.parameterTypes.zip(args).all { (p, v) ->
+                    v == null || wrapPrimitive(p).isInstance(v)
+                }
+            } ?: continue
+            runCatching {
+                ctor.isAccessible = true
+                return ctor.newInstance(*args)
+            }
+        }
+        return null
+    }
+
+    private fun wrapPrimitive(type: Class<*>): Class<*> = when (type) {
+        Boolean::class.javaPrimitiveType -> Boolean::class.javaObjectType
+        Int::class.javaPrimitiveType -> Int::class.javaObjectType
+        Float::class.javaPrimitiveType -> Float::class.javaObjectType
+        else -> type
+    }
+
+    private fun invokeSurfaceMethod(target: Any, names: List<String>, surface: Any) {
+        for (name in names) {
+            val m = target.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 1 } ?: continue
+            runCatching {
+                m.invoke(target, surface)
+                return
+            }
+        }
+    }
+
+    private fun invokeSurfaceChanged(target: Any, surface: Any, width: Int, height: Int) {
+        val m3 = target.javaClass.methods.firstOrNull { it.name == "surfaceChanged" && it.parameterCount == 3 }
+        if (m3 != null) {
+            runCatching {
+                m3.invoke(target, surface, width, height)
+                return
+            }
+        }
+        val m2 = target.javaClass.methods.firstOrNull { it.name == "onSurfaceChanged" && it.parameterCount == 2 }
+        runCatching { m2?.invoke(target, width, height) }
     }
 
     private fun attachRetroView(view: View) {
@@ -220,22 +305,27 @@ class GamePlayActivity : FragmentActivity() {
         retroView = view
     }
 
-    private fun setFieldOrSetter(target: Any, propName: String, value: Any) {
-        val setter = "set" + propName.replaceFirstChar { it.uppercase() }
-        val m = target.javaClass.methods.firstOrNull { it.name == setter && it.parameterCount == 1 }
-        if (m != null) {
-            try {
-                m.invoke(target, value)
-                return
-            } catch (_: Throwable) {
+    @Suppress("DEPRECATION")
+    private fun inspectSessionDexSummary(): String {
+        val paths = buildList {
+            add(applicationInfo.sourceDir)
+            applicationInfo.splitSourceDirs?.let { addAll(it) }
+        }
+        val matches = mutableListOf<String>()
+        for (p in paths) {
+            runCatching {
+                val dex = DexFile(p)
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = entries.nextElement()
+                    if (name.startsWith("com.swordfish.libretrodroid.") && !name.contains('$')) {
+                        matches.add(name.substringAfterLast('.'))
+                    }
+                }
+                dex.close()
             }
         }
-        try {
-            val f = target.javaClass.getDeclaredField(propName)
-            f.isAccessible = true
-            f.set(target, value)
-        } catch (_: Throwable) {
-        }
+        return matches.distinct().sorted().take(8).joinToString(", ")
     }
 
     private fun resolveCoreLibrary(coreName: String): File? {
@@ -430,23 +520,25 @@ class GamePlayActivity : FragmentActivity() {
     }
 
     private fun showFallbackMessage(message: String) {
+        val summary = inspectSessionDexSummary()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#CC111827"))
-            setPadding(32, 20, 32, 20)
+            setBackgroundColor(Color.parseColor("#E6111827"))
+            setPadding(28, 16, 28, 16)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
-                topMargin = (96 * resources.displayMetrics.density).toInt()
+                topMargin = (88 * resources.displayMetrics.density).toInt()
             }
         }
         val tv = TextView(this).apply {
-            text = message
+            text = if (summary.isNotBlank()) "$message\n[$summary]" else message
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12f
+            maxLines = 4
             gravity = Gravity.CENTER
         }
         box.addView(tv)
@@ -490,13 +582,13 @@ class GamePlayActivity : FragmentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val mapped = mapKeySafe(keyCode)
-        if (forwardKeyToRetro(KeyEvent.ACTION_DOWN, mapped, event)) return true
+        if (forwardKeyToSession(KeyEvent.ACTION_DOWN, mapped, event)) return true
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
         val mapped = mapKeySafe(keyCode)
-        if (forwardKeyToRetro(KeyEvent.ACTION_UP, mapped, event)) return true
+        if (forwardKeyToSession(KeyEvent.ACTION_UP, mapped, event)) return true
         return super.onKeyUp(keyCode, event)
     }
 
@@ -512,32 +604,29 @@ class GamePlayActivity : FragmentActivity() {
         return super.onGenericMotionEvent(event)
     }
 
-    private fun forwardKeyToRetro(action: Int, keyCode: Int, sourceEvent: KeyEvent?): Boolean {
-        val target = retroView ?: return false
-        return try {
-            val method = target.javaClass.methods.firstOrNull {
-                it.name == "sendKeyEvent" && it.parameterTypes.size == 3
+    private fun forwardKeyToSession(action: Int, keyCode: Int, sourceEvent: KeyEvent?): Boolean {
+        val session = activeSession ?: return false
+        val method = session.javaClass.methods.firstOrNull {
+            it.name == "sendKeyEvent" && it.parameterTypes.size in 2..3
+        } ?: return false
+        return runCatching {
+            when (method.parameterCount) {
+                2 -> method.invoke(session, action, keyCode)
+                else -> method.invoke(session, action, keyCode, sourceEvent?.deviceId ?: 0)
             }
-            if (method != null) {
-                method.invoke(target, action, keyCode, sourceEvent?.deviceId ?: 0)
-                true
-            } else {
-                false
-            }
-        } catch (_: Throwable) {
-            false
-        }
+            true
+        }.getOrDefault(false)
     }
 
     override fun onPause() {
         super.onPause()
-        invokeLifecycle("onPause")
+        activeSession?.let { invokeLifecycleMethod(it, "pause") }
     }
 
     override fun onResume() {
         super.onResume()
         enableImmersiveMode()
-        invokeLifecycle("onResume")
+        activeSession?.let { invokeLifecycleMethod(it, "resume") }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -548,16 +637,14 @@ class GamePlayActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
-        invokeLifecycle("onDestroy")
+        activeSession?.let { invokeLifecycleMethod(it, "stop") }
         super.onDestroy()
     }
 
-    private fun invokeLifecycle(name: String) {
-        val target = retroView ?: return
-        try {
+    private fun invokeLifecycleMethod(target: Any, name: String) {
+        runCatching {
             target.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 0 }
                 ?.invoke(target)
-        } catch (_: Throwable) {
         }
     }
 }
