@@ -106,12 +106,9 @@ class GamePlayActivity : FragmentActivity() {
 
         try {
             val sessionClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidSession")
-            val configClass = Class.forName("com.swordfish.libretrodroid.SessionConfig")
-            val gameSourcePathClass = runCatching {
-                Class.forName("com.swordfish.libretrodroid.SessionConfig\$GameSource\$Path")
-            }.getOrNull()
+            val configClass = findOptionalConfigClass()
 
-            val gameSource = gameSourcePathClass?.let { srcClass ->
+            val gameSource = findOptionalGameSourceClass()?.let { srcClass ->
                 buildObjectWithFallbacks(
                     srcClass,
                     listOf(
@@ -121,15 +118,25 @@ class GamePlayActivity : FragmentActivity() {
                 )
             }
 
-            val sessionConfig = buildSessionConfig(
-                configClass = configClass,
+            val sessionConfig = configClass?.let { cfgClass ->
+                buildSessionConfig(
+                    configClass = cfgClass,
+                    corePath = coreLibraryFile.absolutePath,
+                    gameSource = gameSource,
+                    systemDir = systemDir.absolutePath,
+                    savesDir = savesDir.absolutePath
+                )
+            }
+
+            val session = buildSessionInstance(
+                sessionClass = sessionClass,
+                sessionConfig = sessionConfig,
                 corePath = coreLibraryFile.absolutePath,
-                gameSource = gameSource,
+                romPath = romFile.absolutePath,
                 systemDir = systemDir.absolutePath,
                 savesDir = savesDir.absolutePath
             )
 
-            val session = buildSessionInstance(sessionClass, sessionConfig)
             if (session == null) {
                 val sigs = sessionClass.declaredConstructors.joinToString(" | ") { c ->
                     c.parameterTypes.joinToString(",") { it.simpleName }
@@ -139,6 +146,7 @@ class GamePlayActivity : FragmentActivity() {
             }
 
             activeSession = session
+            configureSessionPaths(session, coreLibraryFile.absolutePath, romFile.absolutePath, systemDir.absolutePath, savesDir.absolutePath)
 
             val surfaceView = SurfaceView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(
@@ -175,6 +183,57 @@ class GamePlayActivity : FragmentActivity() {
             val cause = t.cause ?: t
             lastMountError = "Session Error: ${cause.javaClass.simpleName}: ${cause.message.orEmpty()}"
             return false
+        }
+    }
+
+    private fun findOptionalConfigClass(): Class<*>? {
+        val names = listOf(
+            "com.swordfish.libretrodroid.SessionConfig",
+            "com.swordfish.libretrodroid.session.SessionConfig"
+        )
+        for (n in names) {
+            runCatching { return Class.forName(n) }.getOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    private fun findOptionalGameSourceClass(): Class<*>? {
+        val names = listOf(
+            "com.swordfish.libretrodroid.SessionConfig\$GameSource\$Path",
+            "com.swordfish.libretrodroid.session.SessionConfig\$GameSource\$Path"
+        )
+        for (n in names) {
+            runCatching { return Class.forName(n) }.getOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    private fun configureSessionPaths(
+        session: Any,
+        corePath: String,
+        romPath: String,
+        systemDir: String,
+        savesDir: String
+    ) {
+        val setters = listOf(
+            "corePath" to corePath,
+            "coreFilePath" to corePath,
+            "gamePath" to romPath,
+            "gameFilePath" to romPath,
+            "systemDirectory" to systemDir,
+            "savesDirectory" to savesDir
+        )
+        for ((prop, value) in setters) {
+            val setterName = "set" + prop.replaceFirstChar { it.uppercase() }
+            runCatching {
+                session.javaClass.methods.firstOrNull { it.name == setterName && it.parameterCount == 1 }
+                    ?.invoke(session, value)
+            }
+            runCatching {
+                val f = session.javaClass.getDeclaredField(prop)
+                f.isAccessible = true
+                f.set(session, value)
+            }
         }
     }
 
@@ -219,16 +278,33 @@ class GamePlayActivity : FragmentActivity() {
         return null
     }
 
-    private fun buildSessionInstance(sessionClass: Class<*>, sessionConfig: Any?): Any? {
+    private fun buildSessionInstance(
+        sessionClass: Class<*>,
+        sessionConfig: Any?,
+        corePath: String,
+        romPath: String,
+        systemDir: String,
+        savesDir: String
+    ): Any? {
         val ctors = sessionClass.declaredConstructors
             .filter { Modifier.isPublic(it.modifiers) }
             .sortedBy { it.parameterCount }
 
         for (ctor in ctors) {
+            var stringIndex = 0
             val args = ctor.parameterTypes.map { param ->
                 when {
                     Context::class.java.isAssignableFrom(param) -> this
                     sessionConfig != null && param.isInstance(sessionConfig) -> sessionConfig
+                    param == String::class.java -> {
+                        val picked = when (stringIndex++) {
+                            0 -> corePath
+                            1 -> romPath
+                            2 -> systemDir
+                            else -> savesDir
+                        }
+                        picked
+                    }
                     param.name.contains("CoroutineScope") -> createDummyCoroutineScope(param)
                     param.name.contains("Lifecycle") -> lifecycle
                     List::class.java.isAssignableFrom(param) -> emptyList<Any>()
