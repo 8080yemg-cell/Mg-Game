@@ -106,31 +106,8 @@ class GamePlayActivity : FragmentActivity() {
 
         try {
             val sessionClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidSession")
-            val configClass = findOptionalConfigClass()
-
-            val gameSource = findOptionalGameSourceClass()?.let { srcClass ->
-                buildObjectWithFallbacks(
-                    srcClass,
-                    listOf(
-                        arrayOf(romFile.absolutePath),
-                        arrayOf(romFile.absolutePath, null)
-                    )
-                )
-            }
-
-            val sessionConfig = configClass?.let { cfgClass ->
-                buildSessionConfig(
-                    configClass = cfgClass,
-                    corePath = coreLibraryFile.absolutePath,
-                    gameSource = gameSource,
-                    systemDir = systemDir.absolutePath,
-                    savesDir = savesDir.absolutePath
-                )
-            }
-
-            val session = buildSessionInstance(
+            val session = buildSessionViaConstructorsOrFactories(
                 sessionClass = sessionClass,
-                sessionConfig = sessionConfig,
                 corePath = coreLibraryFile.absolutePath,
                 romPath = romFile.absolutePath,
                 systemDir = systemDir.absolutePath,
@@ -138,15 +115,22 @@ class GamePlayActivity : FragmentActivity() {
             )
 
             if (session == null) {
-                val sigs = sessionClass.declaredConstructors.joinToString(" | ") { c ->
-                    c.parameterTypes.joinToString(",") { it.simpleName }
-                }
-                lastMountError = "فشل إنشاء LibretroDroidSession\nCtors: $sigs"
+                val factoryMethods = sessionClass.declaredMethods
+                    .filter { Modifier.isStatic(it.modifiers) || it.name in setOf("create", "newInstance", "build", "start") }
+                    .joinToString(", ") { "${it.name}(${it.parameterCount})" }
+                val bridgeInfo = inspectLibretroBridgeClass()
+                lastMountError = "فشل إنشاء LibretroDroidSession\nMethods: [$factoryMethods] | $bridgeInfo"
                 return false
             }
 
             activeSession = session
-            configureSessionPaths(session, coreLibraryFile.absolutePath, romFile.absolutePath, systemDir.absolutePath, savesDir.absolutePath)
+            configureSessionPaths(
+                session = session,
+                corePath = coreLibraryFile.absolutePath,
+                romPath = romFile.absolutePath,
+                systemDir = systemDir.absolutePath,
+                savesDir = savesDir.absolutePath
+            )
 
             val surfaceView = SurfaceView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(
@@ -186,26 +170,79 @@ class GamePlayActivity : FragmentActivity() {
         }
     }
 
-    private fun findOptionalConfigClass(): Class<*>? {
-        val names = listOf(
-            "com.swordfish.libretrodroid.SessionConfig",
-            "com.swordfish.libretrodroid.session.SessionConfig"
-        )
-        for (n in names) {
-            runCatching { return Class.forName(n) }.getOrNull()?.let { return it }
+    private fun inspectLibretroBridgeClass(): String {
+        val bridge = runCatching { Class.forName("com.swordfish.libretrodroid.LibretroDroid") }.getOrNull()
+            ?: return "LibretroDroid: missing"
+        val methods = bridge.declaredMethods
+            .filter { Modifier.isStatic(it.modifiers) }
+            .take(5)
+            .joinToString(", ") { it.name }
+        return "LibretroDroid: [$methods]"
+    }
+
+    private fun buildSessionViaConstructorsOrFactories(
+        sessionClass: Class<*>,
+        corePath: String,
+        romPath: String,
+        systemDir: String,
+        savesDir: String
+    ): Any? {
+        // 1) البحث في دوال المصنع الثابتة / Companion
+        val companion = runCatching {
+            sessionClass.declaredFields.firstOrNull { it.name == "Companion" }?.apply { isAccessible = true }?.get(null)
+        }.getOrNull()
+
+        val targets = listOfNotNull(sessionClass to null, companion?.let { it.javaClass to it })
+        for ((clazz, receiver) in targets) {
+            val candidates = clazz.declaredMethods.filter {
+                it.name in setOf("create", "newInstance", "build", "getInstance")
+            }
+            for (method in candidates) {
+                method.isAccessible = true
+                val args = buildArgsForParams(method.parameterTypes, corePath, romPath, systemDir, savesDir)
+                val instance = runCatching { method.invoke(receiver, *args) }.getOrNull()
+                if (instance != null && sessionClass.isInstance(instance)) return instance
+            }
+        }
+
+        // 2) تجربة البناة المتاحة (بما في ذلك غير العامة إن أمكن)
+        val ctors = sessionClass.declaredConstructors.sortedBy { it.parameterCount }
+        for (ctor in ctors) {
+            ctor.isAccessible = true
+            val args = buildArgsForParams(ctor.parameterTypes, corePath, romPath, systemDir, savesDir)
+            val instance = runCatching { ctor.newInstance(*args) }.getOrNull()
+            if (instance != null) return instance
         }
         return null
     }
 
-    private fun findOptionalGameSourceClass(): Class<*>? {
-        val names = listOf(
-            "com.swordfish.libretrodroid.SessionConfig\$GameSource\$Path",
-            "com.swordfish.libretrodroid.session.SessionConfig\$GameSource\$Path"
-        )
-        for (n in names) {
-            runCatching { return Class.forName(n) }.getOrNull()?.let { return it }
-        }
-        return null
+    private fun buildArgsForParams(
+        paramTypes: Array<Class<*>>,
+        corePath: String,
+        romPath: String,
+        systemDir: String,
+        savesDir: String
+    ): Array<Any?> {
+        var strIdx = 0
+        return paramTypes.map { param ->
+            when {
+                Context::class.java.isAssignableFrom(param) -> this
+                param == String::class.java -> when (strIdx++) {
+                    0 -> corePath
+                    1 -> romPath
+                    2 -> systemDir
+                    else -> savesDir
+                }
+                param.name.contains("CoroutineScope") -> createDummyCoroutineScope(param)
+                param.name.contains("Lifecycle") -> lifecycle
+                List::class.java.isAssignableFrom(param) -> emptyList<Any>()
+                Map::class.java.isAssignableFrom(param) -> emptyMap<Any, Any>()
+                isBooleanType(param) -> false
+                isIntType(param) -> 0
+                isFloatType(param) -> 1f
+                else -> null
+            }
+        }.toTypedArray()
     }
 
     private fun configureSessionPaths(
@@ -237,90 +274,6 @@ class GamePlayActivity : FragmentActivity() {
         }
     }
 
-    private fun buildSessionConfig(
-        configClass: Class<*>,
-        corePath: String,
-        gameSource: Any?,
-        systemDir: String,
-        savesDir: String
-    ): Any? {
-        val candidates = listOfNotNull(
-            gameSource?.let { arrayOf<Any?>(corePath, it, systemDir, savesDir, emptyList<Any>(), false, false, null, null) },
-            gameSource?.let { arrayOf<Any?>(corePath, it, systemDir, savesDir) },
-            arrayOf<Any?>(corePath, gameSource, systemDir, savesDir)
-        )
-        buildObjectWithFallbacks(configClass, candidates)?.let { return it }
-
-        val sortedCtors = configClass.declaredConstructors
-            .filter { Modifier.isPublic(it.modifiers) }
-            .sortedBy { it.parameterCount }
-
-        for (ctor in sortedCtors) {
-            val args = ctor.parameterTypes.mapIndexed { idx, param ->
-                when {
-                    param == String::class.java && idx == 0 -> corePath
-                    param == String::class.java && systemDir.isNotEmpty() -> systemDir
-                    gameSource != null && param.isInstance(gameSource) -> gameSource
-                    isBooleanType(param) -> false
-                    isIntType(param) -> 0
-                    isFloatType(param) -> 1f
-                    List::class.java.isAssignableFrom(param) -> emptyList<Any>()
-                    Map::class.java.isAssignableFrom(param) -> emptyMap<Any, Any>()
-                    else -> null
-                }
-            }.toTypedArray()
-
-            runCatching {
-                ctor.isAccessible = true
-                return ctor.newInstance(*args)
-            }
-        }
-        return null
-    }
-
-    private fun buildSessionInstance(
-        sessionClass: Class<*>,
-        sessionConfig: Any?,
-        corePath: String,
-        romPath: String,
-        systemDir: String,
-        savesDir: String
-    ): Any? {
-        val ctors = sessionClass.declaredConstructors
-            .filter { Modifier.isPublic(it.modifiers) }
-            .sortedBy { it.parameterCount }
-
-        for (ctor in ctors) {
-            var stringIndex = 0
-            val args = ctor.parameterTypes.map { param ->
-                when {
-                    Context::class.java.isAssignableFrom(param) -> this
-                    sessionConfig != null && param.isInstance(sessionConfig) -> sessionConfig
-                    param == String::class.java -> {
-                        val picked = when (stringIndex++) {
-                            0 -> corePath
-                            1 -> romPath
-                            2 -> systemDir
-                            else -> savesDir
-                        }
-                        picked
-                    }
-                    param.name.contains("CoroutineScope") -> createDummyCoroutineScope(param)
-                    param.name.contains("Lifecycle") -> lifecycle
-                    List::class.java.isAssignableFrom(param) -> emptyList<Any>()
-                    isBooleanType(param) -> true
-                    else -> null
-                }
-            }.toTypedArray()
-
-            runCatching {
-                ctor.isAccessible = true
-                return ctor.newInstance(*args)
-            }
-        }
-        return null
-    }
-
     private fun isBooleanType(type: Class<*>): Boolean =
         type == Boolean::class.javaPrimitiveType || type == Boolean::class.javaObjectType
 
@@ -342,28 +295,6 @@ class GamePlayActivity : FragmentActivity() {
                 if (method.name == "getCoroutineContext") emptyCtx else null
             }
         }.getOrNull()
-    }
-
-    private fun buildObjectWithFallbacks(clazz: Class<*>, attempts: List<Array<Any?>>): Any? {
-        for (args in attempts) {
-            val ctor = clazz.declaredConstructors.firstOrNull { c ->
-                c.parameterCount == args.size && c.parameterTypes.zip(args).all { (p, v) ->
-                    v == null || wrapPrimitive(p).isInstance(v)
-                }
-            } ?: continue
-            runCatching {
-                ctor.isAccessible = true
-                return ctor.newInstance(*args)
-            }
-        }
-        return null
-    }
-
-    private fun wrapPrimitive(type: Class<*>): Class<*> = when {
-        isBooleanType(type) -> Boolean::class.javaObjectType
-        isIntType(type) -> Int::class.javaObjectType
-        isFloatType(type) -> Float::class.javaObjectType
-        else -> type
     }
 
     private fun invokeSurfaceMethod(target: Any, names: List<String>, surface: Any) {
