@@ -147,7 +147,11 @@ class GamePlayActivity : FragmentActivity() {
                 )
                 holder.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) {
-                        invokeSurfaceMethod(session, listOf("surfaceCreated", "onSurfaceCreated", "setSurface", "attachSurface"), holder.surface)
+                        invokeSurfaceMethod(
+                            session,
+                            listOf("surfaceCreated", "onSurfaceCreated", "setSurface", "attachSurface"),
+                            holder.surface
+                        )
                     }
 
                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -155,7 +159,11 @@ class GamePlayActivity : FragmentActivity() {
                     }
 
                     override fun surfaceDestroyed(holder: SurfaceHolder) {
-                        invokeSurfaceMethod(session, listOf("surfaceDestroyed", "onSurfaceDestroyed", "detachSurface"), holder.surface)
+                        invokeSurfaceMethod(
+                            session,
+                            listOf("surfaceDestroyed", "onSurfaceDestroyed", "detachSurface"),
+                            holder.surface
+                        )
                     }
                 })
             }
@@ -184,7 +192,6 @@ class GamePlayActivity : FragmentActivity() {
         )
         buildObjectWithFallbacks(configClass, candidates)?.let { return it }
 
-        // محاولة عبر بناة Config بأقل عدد من المعاملات غير الفارغة
         val sortedCtors = configClass.declaredConstructors
             .filter { Modifier.isPublic(it.modifiers) }
             .sortedBy { it.parameterCount }
@@ -195,9 +202,9 @@ class GamePlayActivity : FragmentActivity() {
                     param == String::class.java && idx == 0 -> corePath
                     param == String::class.java && systemDir.isNotEmpty() -> systemDir
                     gameSource != null && param.isInstance(gameSource) -> gameSource
-                    param == Boolean::class.javaPrimitiveType || param == Boolean::class.javaObjectType -> false
-                    param == Int::class.javaPrimitiveType || param == Int::class.javaObjectType -> 0
-                    param == Float::class.javaPrimitiveType || param == Float::class.javaObjectType -> 1f
+                    isBooleanType(param) -> false
+                    isIntType(param) -> 0
+                    isFloatType(param) -> 1f
                     List::class.java.isAssignableFrom(param) -> emptyList<Any>()
                     Map::class.java.isAssignableFrom(param) -> emptyMap<Any, Any>()
                     else -> null
@@ -225,7 +232,7 @@ class GamePlayActivity : FragmentActivity() {
                     param.name.contains("CoroutineScope") -> createDummyCoroutineScope(param)
                     param.name.contains("Lifecycle") -> lifecycle
                     List::class.java.isAssignableFrom(param) -> emptyList<Any>()
-                    Boolean::class.javaPrimitiveType || param == Boolean::class.javaObjectType -> true
+                    isBooleanType(param) -> true
                     else -> null
                 }
             }.toTypedArray()
@@ -237,6 +244,15 @@ class GamePlayActivity : FragmentActivity() {
         }
         return null
     }
+
+    private fun isBooleanType(type: Class<*>): Boolean =
+        type == Boolean::class.javaPrimitiveType || type == Boolean::class.javaObjectType
+
+    private fun isIntType(type: Class<*>): Boolean =
+        type == Int::class.javaPrimitiveType || type == Int::class.javaObjectType
+
+    private fun isFloatType(type: Class<*>): Boolean =
+        type == Float::class.javaPrimitiveType || type == Float::class.javaObjectType
 
     private fun createDummyCoroutineScope(scopeClass: Class<*>): Any? {
         if (!scopeClass.isInterface) return null
@@ -267,10 +283,10 @@ class GamePlayActivity : FragmentActivity() {
         return null
     }
 
-    private fun wrapPrimitive(type: Class<*>): Class<*> = when (type) {
-        Boolean::class.javaPrimitiveType -> Boolean::class.javaObjectType
-        Int::class.javaPrimitiveType -> Int::class.javaObjectType
-        Float::class.javaPrimitiveType -> Float::class.javaObjectType
+    private fun wrapPrimitive(type: Class<*>): Class<*> = when {
+        isBooleanType(type) -> Boolean::class.javaObjectType
+        isIntType(type) -> Int::class.javaObjectType
+        isFloatType(type) -> Float::class.javaObjectType
         else -> type
     }
 
