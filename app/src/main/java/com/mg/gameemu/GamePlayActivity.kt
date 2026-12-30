@@ -21,6 +21,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import com.mg.gameemu.input.ScanCodeMapper
+import dalvik.system.DexFile
 import java.io.File
 
 class GamePlayActivity : FragmentActivity() {
@@ -98,43 +99,116 @@ class GamePlayActivity : FragmentActivity() {
         val savesDir = File(filesDir, "saves").apply { mkdirs() }
         val systemDir = File(filesDir, "system").apply { mkdirs() }
 
-        // 1) محاولة GLRetroView + GLRetroViewData (النسخ الكلاسيكية من LibretroDroid)
-        try {
-            val dataClass = Class.forName("com.swordfish.libretrodroid.GLRetroViewData")
-            val viewClass = Class.forName("com.swordfish.libretrodroid.GLRetroView")
+        // 1) محاولة الربط المباشر مع GLRetroView / RetroView إن وُجدا
+        val directViewNames = listOf(
+            "com.swordfish.libretrodroid.GLRetroView",
+            "com.swordfish.libretrodroid.RetroView"
+        )
+        val directDataNames = listOf(
+            "com.swordfish.libretrodroid.GLRetroViewData",
+            "com.swordfish.libretrodroid.RetroViewData"
+        )
 
-            val data = dataClass.getConstructor(Context::class.java).newInstance(this)
-            setFieldOrSetter(data, "coreFilePath", coreLibraryFile.absolutePath)
-            setFieldOrSetter(data, "gameFilePath", romFile.absolutePath)
-            setFieldOrSetter(data, "systemDirectory", systemDir.absolutePath)
-            setFieldOrSetter(data, "savesDirectory", savesDir.absolutePath)
+        for (viewName in directViewNames) {
+            try {
+                val viewClass = Class.forName(viewName)
+                for (dataName in directDataNames) {
+                    try {
+                        val dataClass = Class.forName(dataName)
+                        val data = dataClass.getConstructor(Context::class.java).newInstance(this)
+                        setFieldOrSetter(data, "coreFilePath", coreLibraryFile.absolutePath)
+                        setFieldOrSetter(data, "gameFilePath", romFile.absolutePath)
+                        setFieldOrSetter(data, "systemDirectory", systemDir.absolutePath)
+                        setFieldOrSetter(data, "savesDirectory", savesDir.absolutePath)
 
-            val ctor = viewClass.constructors.firstOrNull { c ->
-                c.parameterTypes.size == 2 &&
-                    Context::class.java.isAssignableFrom(c.parameterTypes[0]) &&
-                    c.parameterTypes[1].isAssignableFrom(dataClass)
+                        val ctor = viewClass.constructors.firstOrNull { c ->
+                            c.parameterTypes.size == 2 &&
+                                Context::class.java.isAssignableFrom(c.parameterTypes[0]) &&
+                                c.parameterTypes[1].isAssignableFrom(dataClass)
+                        }
+                        if (ctor != null) {
+                            val view = ctor.newInstance(this, data) as View
+                            attachRetroView(view)
+                            return true
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
             }
-            if (ctor != null) {
-                val view = ctor.newInstance(this, data) as View
-                attachRetroView(view)
-                return true
-            }
-        } catch (_: Throwable) {
         }
 
-        // 2) فحص مُنشئ LibretroDroidSession لطباعة السبب الحقيقي
-        val sessionDetails = try {
-            val sessionClass = Class.forName("com.swordfish.libretrodroid.session.LibretroDroidSession")
-            val ctors = sessionClass.declaredConstructors.joinToString(" ; ") { c ->
-                c.parameterTypes.joinToString(",") { it.simpleName }
-            }
-            "LibretroDroidSession ctors: [$ctors]"
-        } catch (t: Throwable) {
-            "LibretroDroidSession missing: ${t.javaClass.simpleName}"
+        // 2) فحص DEX الفعلي للكشف عن أي كلاس LibretroDroid موجود أو مُخفى بـ R8
+        val dexClasses = inspectLibretroDexClasses()
+        val viewCandidates = dexClasses.filter { name ->
+            name.startsWith("com.swordfish.libretrodroid.") &&
+                (name.endsWith("View") || name.contains("RetroView"))
         }
 
-        lastMountError = "GLRetroView غير موجود في هذه النسخة | $sessionDetails"
+        for (candidate in viewCandidates) {
+            try {
+                val clazz = Class.forName(candidate)
+                if (View::class.java.isAssignableFrom(clazz)) {
+                    val ctor = clazz.constructors.firstOrNull { c ->
+                        c.parameterTypes.size == 1 &&
+                            Context::class.java.isAssignableFrom(c.parameterTypes[0])
+                    }
+                    if (ctor != null) {
+                        val view = ctor.newInstance(this) as View
+                        setFieldOrSetter(view, "coreFilePath", coreLibraryFile.absolutePath)
+                        setFieldOrSetter(view, "gameFilePath", romFile.absolutePath)
+                        setFieldOrSetter(view, "systemDirectory", systemDir.absolutePath)
+                        setFieldOrSetter(view, "savesDirectory", savesDir.absolutePath)
+                        attachRetroView(view)
+                        return true
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        val sessionMatches = dexClasses.filter { it.contains("libretrodroid") && it.contains("Session") }
+        val sampleClasses = dexClasses
+            .filter { it.startsWith("com.swordfish.libretrodroid.") && !it.contains('$') }
+            .take(6)
+            .joinToString(", ") { it.substringAfterLast('.') }
+
+        lastMountError = buildString {
+            append("GLRetroView غير موجود في DEX الحالي")
+            if (sessionMatches.isNotEmpty()) {
+                append(" | Sessions: ${sessionMatches.joinToString(", ") { it.substringAfterLast('.') }}")
+            } else {
+                append(" | Sessions: []")
+            }
+            if (sampleClasses.isNotEmpty()) {
+                append("\nClasses: [$sampleClasses]")
+            }
+        }
         return false
+    }
+
+    @Suppress("DEPRECATION")
+    private fun inspectLibretroDexClasses(): List<String> {
+        val results = mutableListOf<String>()
+        val sourcePaths = buildList {
+            add(applicationInfo.sourceDir)
+            applicationInfo.splitSourceDirs?.let { addAll(it) }
+        }
+        for (path in sourcePaths) {
+            try {
+                val dex = DexFile(path)
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val cls = entries.nextElement()
+                    if (cls.startsWith("com.swordfish.libretrodroid.")) {
+                        results.add(cls)
+                    }
+                }
+                dex.close()
+            } catch (_: Throwable) {
+            }
+        }
+        return results.distinct().sorted()
     }
 
     private fun attachRetroView(view: View) {
